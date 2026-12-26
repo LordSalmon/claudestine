@@ -1,3 +1,7 @@
 workspace_identifier = "claudestine"
+mount_path = "/usr/src/claudestine"
+
 ignore_files = []
 include_claudestine_assets = true
+
+build_files = []
