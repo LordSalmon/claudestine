@@ -102,6 +102,11 @@ impl Workspace {
         path.join(CONFIG_DIRECTORY).is_dir() && path.join(CONFIG_FILE).is_file()
     }
 
+    /// Absolute path of the workspace root.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub fn identifier(&self) -> String {
         self.config
             .workspace_identifier
@@ -219,4 +224,112 @@ fn write_if_not_exists(path: &Path, content: &[u8]) -> Result<()> {
         fs::write(path, content).with_context(|| format!("Couldn't write {}", path.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, path: &str, content: &str) {
+        fs::write(root.join(path), content).unwrap();
+    }
+
+    fn cache_key(root: &Path) -> String {
+        let workspace = Workspace::new(root.to_path_buf()).unwrap();
+        workspace.cache_key().to_owned()
+    }
+
+    #[test]
+    fn cache_key_follows_everything_that_influences_the_image() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        Workspace::init(root.to_path_buf(), false).unwrap();
+        write(root, "mise.toml", "1");
+        let config = "workspace_identifier = \"a\"\nignore_files = []\n";
+        let with_build_file = format!("{config}build_files = [\"mise.toml\"]\n");
+
+        let mut last = cache_key(root);
+        for (path, content) in [
+            (CONFIG_FILE, with_build_file.as_str()),
+            (LOCAL_CONFIG_FILE, "ignore_files = []"),
+            (DEFAULT_DOCKERFILE, "FROM scratch"),
+            (ISOLATES_FILE, ".env"),
+            ("mise.toml", "2"),
+        ] {
+            write(root, path, content);
+            let key = cache_key(root);
+            assert_ne!(key, last, "{path} should change the key");
+            assert_eq!(key, cache_key(root), "the key should be stable");
+            last = key;
+        }
+
+        write(root, "unrelated", "");
+        assert_eq!(cache_key(root), last);
+    }
+
+    #[test]
+    fn missing_build_file_is_named_in_the_error() {
+        let root = tempfile::tempdir().unwrap();
+        Workspace::init(root.path().to_path_buf(), false).unwrap();
+        write(
+            root.path(),
+            CONFIG_FILE,
+            "workspace_identifier = \"a\"\nignore_files = []\nbuild_files = [\"gone.toml\"]",
+        );
+        let error = Workspace::new(root.path().to_path_buf()).err().unwrap();
+        assert!(format!("{error:#}").contains("gone.toml"), "{error:#}");
+    }
+
+    #[test]
+    fn requires_an_initialized_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let error = Workspace::new(root.path().to_path_buf()).err().unwrap();
+        assert!(error.to_string().contains("claudestine init"), "{error}");
+    }
+
+    #[test]
+    fn init_keeps_existing_files_unless_forced() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
+        Workspace::init(root.to_path_buf(), false).unwrap();
+        write(root, ISOLATES_FILE, ".env");
+        write(root, LOCAL_CONFIG_FILE, "# mine");
+        fs::remove_file(root.join(GITIGNORE_FILE)).unwrap();
+
+        Workspace::init(root.to_path_buf(), false).unwrap();
+        assert_eq!(read(ISOLATES_FILE), ".env");
+        assert!(root.join(GITIGNORE_FILE).exists());
+
+        Workspace::init(root.to_path_buf(), true).unwrap();
+        assert_eq!(read(ISOLATES_FILE), "\n");
+        assert_eq!(read(LOCAL_CONFIG_FILE), "# mine");
+    }
+
+    #[test]
+    fn init_escapes_the_directory_name() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("my \"quoted\" app");
+        fs::create_dir(&directory).unwrap();
+        let workspace = Workspace::init(directory, false).unwrap();
+        assert_eq!(workspace.config.workspace_identifier, "my \"quoted\" app");
+        assert_eq!(workspace.identifier(), "my__quoted__app");
+    }
+
+    #[test]
+    fn resolves_host_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("app");
+        fs::create_dir(&directory).unwrap();
+        fs::create_dir(root.path().join("shared")).unwrap();
+        let workspace = Workspace::init(directory, false).unwrap();
+
+        let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(workspace.resolve_host_path("~").unwrap(), home);
+        assert_eq!(
+            workspace.resolve_host_path("../shared").unwrap(),
+            root.path().join("shared").canonicalize().unwrap()
+        );
+        assert!(workspace.resolve_host_path("../missing").is_err());
+    }
 }

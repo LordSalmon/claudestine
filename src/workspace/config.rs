@@ -195,4 +195,45 @@ mod tests {
         let mapped: Vec<_> = config.custom_mappings.iter().map(|m| &m.mapped).collect();
         assert_eq!(mapped, ["/a", "/b"]);
     }
+
+    fn parse_mapping(toml: &str) -> Result<(String, String, bool), String> {
+        let config =
+            format!("workspace_identifier = \"a\"\nignore_files = []\ncustom_mappings = [{toml}]");
+        let mut config: Config = toml::from_str(&config).map_err(|e| e.to_string())?;
+        let mapping = config.custom_mappings.remove(0);
+        Ok((mapping.host, mapping.mapped, mapping.readonly))
+    }
+
+    #[test]
+    fn parses_custom_mappings() {
+        for (toml, readonly) in [
+            (r#""~/a:/b""#, false),
+            (r#""~/a:/b:rw""#, false),
+            (r#""~/a:/b:ro""#, true),
+            (r#"{ host = "~/a", mapped = "/b" }"#, false),
+            (r#"{ host = "~/a", mapped = "/b", readonly = true }"#, true),
+            (r#"{ host = "~/a", mapped = "/b", read_only = true }"#, true),
+        ] {
+            assert_eq!(
+                parse_mapping(toml),
+                Ok(("~/a".to_string(), "/b".to_string(), readonly)),
+                "{toml}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_custom_mappings() {
+        for toml in [
+            r#""/a""#,
+            r#"":/b""#,
+            r#""/a:""#,
+            r#""/a:/b:rx""#,
+            r#""/a:/b:ro:x""#,
+            r#"{ host = "/a" }"#,
+            r#"{ host = "/a", mapped = "/b", typo = true }"#,
+        ] {
+            assert!(parse_mapping(toml).is_err(), "{toml}");
+        }
+    }
 }
