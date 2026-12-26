@@ -1,4 +1,3 @@
-mod attachment;
 pub mod env;
 mod ignore;
 mod volume;
@@ -109,8 +108,9 @@ impl<'a> Container<'a> {
             .arg("--tty")
             .arg("--env")
             .arg("TERM=xterm-256color")
-            .arg(container_name);
-        self.push_claude_invocation(&mut command);
+            .arg(container_name)
+            .arg(CLAUDE_EXECUTABLE);
+        self.push_claude_arguments(&mut command);
         self.exec(command)
     }
 
@@ -145,7 +145,11 @@ impl<'a> Container<'a> {
             .arg("--env")
             .arg("TERM=xterm-256color")
             .arg("--name")
-            .arg(self.container_name());
+            .arg(self.container_name())
+            // Overrides the image's entrypoint: Dockerfiles from older claudestine versions
+            // set it to claude, which would turn a `claude` command into a prompt.
+            .arg("--entrypoint")
+            .arg(CLAUDE_EXECUTABLE);
         for environment_record in environment_records.iter().flatten() {
             command.arg("--env").arg(environment_record.serialize());
         }
@@ -153,7 +157,7 @@ impl<'a> Container<'a> {
             command.arg("--volume").arg(mapping.serialize());
         }
         command.arg(self.image_name());
-        self.push_claude_invocation(&mut command);
+        self.push_claude_arguments(&mut command);
         self.exec(command)
     }
 
@@ -219,8 +223,7 @@ impl<'a> Container<'a> {
             .map(str::to_owned))
     }
 
-    fn push_claude_invocation(&self, command: &mut Command) {
-        command.arg(CLAUDE_EXECUTABLE);
+    fn push_claude_arguments(&self, command: &mut Command) {
         if let Some(prompt) = &self.flags.prompt {
             command.arg(prompt);
         }
@@ -263,5 +266,59 @@ impl<'a> Container<'a> {
             self.container_name_prefix(),
             self.workspace.cache_key()
         )
+    }
+}
+
+/// Whether `image` (`repository:tag`) was built by claudestine, in any version. Accepts
+/// both `<version>-<cache key>` tags and the legacy ones without a cache key.
+pub fn is_claudestine_image(image: &str) -> bool {
+    let Some((repository, tag)) = image.rsplit_once(':') else {
+        return false;
+    };
+    let version = match tag.split_once('-') {
+        Some((version, key)) if is_cache_key(key) => version,
+        Some(_) => return false,
+        None => tag,
+    };
+    repository.ends_with("-claudestine") && is_version(version)
+}
+
+fn is_cache_key(key: &str) -> bool {
+    key.len() == 16 && key.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn is_version(version: &str) -> bool {
+    let parts: Vec<&str> = version.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_current_and_legacy_images() {
+        assert!(is_claudestine_image(
+            "app-claudestine:0.6.0-cbf2ff942b9be8f2"
+        ));
+        assert!(is_claudestine_image("app-claudestine:0.6.0"));
+        assert!(is_claudestine_image("app-claudestine:0.5.1"));
+    }
+
+    #[test]
+    fn rejects_other_images() {
+        for image in [
+            "app:0.6.0",
+            "app-claudestine:latest",
+            "app-claudestine:<none>",
+            "app-claudestine:0.6.0-beta",
+            "app-claudestine:0.6.0-cbf2ff942b9be8f",
+            "app-claudestine:0.6.0-zzf2ff942b9be8f2",
+        ] {
+            assert!(!is_claudestine_image(image), "{image}");
+        }
     }
 }
