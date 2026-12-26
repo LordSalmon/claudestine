@@ -15,7 +15,12 @@ impl VolumeMapping {
     pub fn serialize(&self) -> String {
         if let Some(ref source) = self.source {
             let mode = if self.readonly { ":ro" } else { "" };
-            format!("{}:{}{}", source.display(), self.destination.display(), mode)
+            format!(
+                "{}:{}{}",
+                source.display(),
+                self.destination.display(),
+                mode
+            )
         } else {
             format!("{}", self.destination.display())
         }
