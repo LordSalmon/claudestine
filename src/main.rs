@@ -9,7 +9,7 @@ mod workspace;
 use clap::{Parser, Subcommand};
 
 use crate::{
-    container::{Container, Flags},
+    container::{Container, Flags, is_claudestine_image},
     workspace::Workspace,
 };
 
@@ -132,7 +132,6 @@ fn main() {
             }
         }
         Command::Cleanup {} => {
-            let version = env!("CARGO_PKG_VERSION");
             let in_use: std::collections::HashSet<String> = {
                 let out = std::process::Command::new("docker")
                     .args(["ps", "--format", "{{.Image}}"])
@@ -150,9 +149,7 @@ fn main() {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let to_delete: Vec<&str> = stdout
                 .lines()
-                .filter(|line| {
-                    line.ends_with(&format!("-claudestine:{}", version)) && !in_use.contains(*line)
-                })
+                .filter(|line| is_claudestine_image(line) && !in_use.contains(*line))
                 .collect();
             if to_delete.is_empty() {
                 info!("No claudestine images to clean up.");
