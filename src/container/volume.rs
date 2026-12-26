@@ -8,12 +8,14 @@ use crate::container::ignore::{IgnoreRule, IgnoreRuleSet};
 pub struct VolumeMapping {
     source: Option<PathBuf>,
     destination: PathBuf,
+    readonly: bool,
 }
 
 impl VolumeMapping {
     pub fn serialize(&self) -> String {
         if let Some(ref source) = self.source {
-            format!("{}:{}", source.display(), self.destination.display())
+            let mode = if self.readonly { ":ro" } else { "" };
+            format!("{}:{}{}", source.display(), self.destination.display(), mode)
         } else {
             format!("{}", self.destination.display())
         }
@@ -64,6 +66,7 @@ fn mapping_by_ignore_rule(ignore_rule: &IgnoreRule) -> Vec<VolumeMapping> {
             VolumeMapping {
                 source,
                 destination: workdir().join(f.strip_prefix("/").unwrap_or(f)),
+                readonly: false,
             }
         })
         .collect()
@@ -73,6 +76,7 @@ fn base_mapping() -> VolumeMapping {
     VolumeMapping {
         source: Some(Path::new(".").to_path_buf()),
         destination: workdir(),
+        readonly: false,
     }
 }
 
@@ -82,6 +86,7 @@ fn claude_config_dir_mapping() -> Option<VolumeMapping> {
         Some(VolumeMapping {
             source: Some(home.join(".claude")),
             destination: container_user_dir().join(".claude"),
+            readonly: false,
         })
     } else {
         None
@@ -95,6 +100,7 @@ fn claude_config_file_mapping() -> Option<VolumeMapping> {
             Some(VolumeMapping {
                 source: Some(path),
                 destination: container_user_dir().join(".claude.json"),
+                readonly: false,
             })
         } else {
             None
@@ -108,6 +114,7 @@ pub fn claudestine_config_mapping() -> VolumeMapping {
     VolumeMapping {
         source: None,
         destination: workdir().join(".claudestine"),
+        readonly: false,
     }
 }
 
@@ -121,4 +128,21 @@ fn workdir() -> PathBuf {
 
 fn empty_file_mount() -> PathBuf {
     PathBuf::from("/dev/null")
+}
+
+/// A user-configured bind mount. `destination` is taken relative to the container's
+/// workdir unless it's absolute.
+pub fn custom_mapping(source: PathBuf, destination: &str, readonly: bool) -> VolumeMapping {
+    VolumeMapping {
+        source: Some(source),
+        destination: workdir().join(destination),
+        readonly,
+    }
+}
+
+/// Appends the custom mappings, replacing any built-in mapping with the same
+/// destination (docker refuses duplicate mount points).
+pub fn apply_custom_mappings(mappings: &mut Vec<VolumeMapping>, custom: Vec<VolumeMapping>) {
+    mappings.retain(|m| !custom.iter().any(|c| c.destination == m.destination));
+    mappings.extend(custom);
 }

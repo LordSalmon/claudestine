@@ -9,13 +9,16 @@ use std::{
     rc::Rc,
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use log::{info, warn};
 
 use crate::container::{
     env::EnvRecord,
     ignore::parse_ignore_rule_set,
-    volume::{claudestine_config_mapping, volume_mappings_by_ignore_rule_sets},
+    volume::{
+        VolumeMapping, apply_custom_mappings, claudestine_config_mapping, custom_mapping,
+        volume_mappings_by_ignore_rule_sets,
+    },
 };
 use crate::workspace::Workspace;
 
@@ -131,6 +134,7 @@ impl<'a> Container<'a> {
         {
             mappings.push(claudestine_config_mapping());
         }
+        apply_custom_mappings(&mut mappings, self.custom_mappings()?);
 
         let mut command = Command::new("docker");
         command
@@ -151,6 +155,22 @@ impl<'a> Container<'a> {
         command.arg(self.image_name());
         self.push_claude_invocation(&mut command);
         self.exec(command)
+    }
+
+    /// The `custom_mappings` from the config, with host paths resolved.
+    fn custom_mappings(&self) -> Result<Vec<VolumeMapping>> {
+        self.workspace
+            .config
+            .custom_mappings
+            .iter()
+            .map(|mapping| -> Result<VolumeMapping> {
+                let host = self
+                    .workspace
+                    .resolve_host_path(&mapping.host)
+                    .with_context(|| format!("Invalid custom mapping for {}", mapping.mapped))?;
+                Ok(custom_mapping(host, &mapping.mapped, mapping.readonly))
+            })
+            .collect()
     }
 
     /// Builds the image only if no image for the current cache key exists yet.

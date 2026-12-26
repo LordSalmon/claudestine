@@ -34,6 +34,17 @@ This creates a new folder `.claudestine` in which you can find `config.toml`, `D
 
 `config.toml` lets you specify more isolate files, but for most cases `isolates` should suffice
 
+`config.toml` also lets you mount additional host paths into the container, similar to volumes in docker compose:
+
+```toml
+custom_mappings = [
+    "~/.ssh:/root/.ssh:ro",                                       # host:container[:ro|rw]
+    { host = "../shared", mapped = "/shared", readonly = true },  # same, as a table
+]
+```
+
+Host paths may start with `~` and are otherwise relative to the workspace root; they must exist. Container paths are relative to the container's working directory unless absolute. A custom mapping replaces a built-in one with the same container path.
+
 `Dockerfile` is the setup for the environment Claude Code will run in. In there you should:
 
 - Install languages you are using for in process syntax check and linting

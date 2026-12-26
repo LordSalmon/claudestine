@@ -58,7 +58,15 @@ impl Workspace {
             .and_then(|name| name.to_str())
             .unwrap_or("workspace");
         let config = format!(
-            "workspace_identifier = {}\nignore_files = []\ninclude_claudestine_assets = false\n",
+            "workspace_identifier = {}\n\
+             ignore_files = []\n\
+             include_claudestine_assets = false\n\
+             \n\
+             # Extra host paths to mount into the container, like docker compose volumes:\n\
+             # custom_mappings = [\n\
+             #     \"~/.ssh:/root/.ssh:ro\",\n\
+             #     {{ host = \"../shared\", mapped = \"/shared\", readonly = true }},\n\
+             # ]\n",
             toml::Value::String(identifier.to_string())
         );
         write_if_not_exists(&path.join(CONFIG_FILE), config.as_bytes())?;
@@ -104,6 +112,24 @@ impl Workspace {
             .into_iter()
             .map(|path| self.directory.join(path))
             .collect()
+    }
+
+    /// Resolves a host path from the config: `~` expands to the home directory and
+    /// relative paths are taken relative to the workspace root. The path must exist,
+    /// otherwise docker would silently create it as a root-owned directory.
+    pub fn resolve_host_path(&self, path: &str) -> Result<PathBuf> {
+        let expanded = if path == "~" || path.starts_with("~/") {
+            let Some(home) = std::env::home_dir() else {
+                bail!("Couldn't expand `~` in {}: no home directory found", path);
+            };
+            home.join(path.trim_start_matches('~').trim_start_matches('/'))
+        } else {
+            PathBuf::from(path)
+        };
+        let absolute = self.directory.join(expanded);
+        absolute
+            .canonicalize()
+            .with_context(|| format!("Host path {} doesn't exist", absolute.display()))
     }
 
     /// The configured Dockerfile if it exists, the default one otherwise.
