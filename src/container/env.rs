@@ -2,29 +2,6 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
 
-pub enum HostEnvVariable {
-    Value { value: String },
-    Reference { name: String },
-}
-
-pub struct EnvRecord<'a> {
-    pub name: &'a str,
-    pub host: HostEnvVariable,
-}
-
-impl<'a> EnvRecord<'a> {
-    pub fn serialize(&'a self) -> String {
-        match &self.host {
-            HostEnvVariable::Value { value } => {
-                format!("{}={}", self.name, value)
-            }
-            HostEnvVariable::Reference { name } => {
-                format!("{}=${}", self.name, name)
-            }
-        }
-    }
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClaudeOAuth {

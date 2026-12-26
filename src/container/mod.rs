@@ -12,7 +12,6 @@ use anyhow::{Context, Result, bail};
 use log::{info, warn};
 
 use crate::container::{
-    env::EnvRecord,
     ignore::parse_ignore_rule_set,
     volume::{
         VolumeMapping, apply_custom_mappings, claudestine_config_mapping, custom_mapping,
@@ -125,8 +124,6 @@ impl<'a> Container<'a> {
     }
 
     fn run_command(&self) -> Result<Command> {
-        let environment_records: [Option<EnvRecord>; 0] = [];
-
         let mut mappings = volume_mappings_by_ignore_rule_sets(
             self.workspace.directory(),
             self.workspace
@@ -159,9 +156,6 @@ impl<'a> Container<'a> {
             // set it to claude, which would turn a `claude` command into a prompt.
             .arg("--entrypoint")
             .arg(CLAUDE_EXECUTABLE);
-        for environment_record in environment_records.iter().flatten() {
-            command.arg("--env").arg(environment_record.serialize());
-        }
         for mapping in mappings {
             command.arg("--volume").arg(mapping.serialize());
         }
