@@ -28,6 +28,7 @@ impl VolumeMapping {
 }
 
 pub fn volume_mappings_by_ignore_rule_sets(
+    root: &Path,
     ignore_rule_sets: Vec<IgnoreRuleSet>,
 ) -> Vec<VolumeMapping> {
     let mut mappings = Vec::new();
@@ -38,11 +39,11 @@ pub fn volume_mappings_by_ignore_rule_sets(
         mappings.push(claude_config_file);
     }
     mappings.push(base_mapping());
-    mappings.extend(
-        ignore_rule_sets
+    mappings.extend(ignore_rule_sets.iter().flat_map(|rs| {
+        rs.rules
             .iter()
-            .flat_map(|rs| rs.rules.iter().flat_map(|r| mapping_by_ignore_rule(r))),
-    );
+            .flat_map(|r| mapping_by_ignore_rule(root, r))
+    }));
     let real_destinations: std::collections::HashSet<PathBuf> = mappings
         .iter()
         .filter(|m| m.source.is_some() && m.source.as_deref() != Some(empty_file_mount().as_path()))
@@ -55,7 +56,7 @@ pub fn volume_mappings_by_ignore_rule_sets(
     mappings
 }
 
-fn mapping_by_ignore_rule(ignore_rule: &IgnoreRule) -> Vec<VolumeMapping> {
+fn mapping_by_ignore_rule(root: &Path, ignore_rule: &IgnoreRule) -> Vec<VolumeMapping> {
     ignore_rule
         .files
         .iter()
@@ -63,7 +64,7 @@ fn mapping_by_ignore_rule(ignore_rule: &IgnoreRule) -> Vec<VolumeMapping> {
             let local = Path::new(".").join(f.strip_prefix("/").unwrap_or(f));
             let source = if ignore_rule.exclude {
                 Some(local)
-            } else if local.is_file() {
+            } else if root.join(&local).is_file() {
                 Some(empty_file_mount())
             } else {
                 None
@@ -151,5 +152,61 @@ pub fn apply_custom_mappings(mappings: &mut Vec<VolumeMapping>, custom: Vec<Volu
     for mapping in custom {
         mappings.retain(|m| m.destination != mapping.destination);
         mappings.push(mapping);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn serialized(mappings: &[VolumeMapping]) -> Vec<String> {
+        mappings.iter().map(VolumeMapping::serialize).collect()
+    }
+
+    #[test]
+    fn exceptions_win_over_ignored_files() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".env"), "").unwrap();
+        let rules = [false, true].map(|exclude| IgnoreRule {
+            files: vec![PathBuf::from(".env")],
+            exclude,
+        });
+        let mappings = volume_mappings_by_ignore_rule_sets(
+            root.path(),
+            vec![IgnoreRuleSet {
+                rules: rules.into(),
+            }],
+        );
+        let env: Vec<_> = serialized(&mappings)
+            .into_iter()
+            .filter(|mapping| mapping.ends_with("/.env"))
+            .collect();
+        assert_eq!(env, ["./.env:/usr/src/claudestine/.env"]);
+    }
+
+    #[test]
+    fn custom_mappings_resolve_the_container_path() {
+        let mappings = [
+            custom_mapping("/a".into(), "relative", false),
+            custom_mapping("/b".into(), "/absolute", true),
+        ];
+        assert_eq!(
+            serialized(&mappings),
+            ["/a:/usr/src/claudestine/relative", "/b:/absolute:ro"]
+        );
+    }
+
+    #[test]
+    fn custom_mappings_replace_earlier_ones_with_the_same_destination() {
+        let mut mappings = vec![base_mapping(), claudestine_config_mapping()];
+        apply_custom_mappings(
+            &mut mappings,
+            vec![
+                custom_mapping("/a".into(), ".claudestine", false),
+                custom_mapping("/b".into(), ".claudestine/", true),
+            ],
+        );
+        assert_eq!(mappings.len(), 2);
+        assert_eq!(mappings[1].source.as_deref(), Some(Path::new("/b")));
     }
 }
