@@ -1,9 +1,6 @@
-use std::{
-    env::current_dir,
-    fs::{self, create_dir, remove_dir_all},
-    rc::Rc,
-};
+use std::{env::current_dir, rc::Rc};
 
+use anyhow::{Context, Result};
 use log::{error, info};
 mod container;
 mod setup;
@@ -14,7 +11,6 @@ use clap::{Parser, Subcommand};
 use crate::{
     container::{Container, Flags},
     workspace::Workspace,
-    workspace::config::Config,
 };
 
 #[derive(Parser)]
@@ -30,7 +26,9 @@ enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    Run {
+    /// Start claude in the workspace container, or attach to it if it's already running
+    #[command(visible_alias = "attach", alias = "run")]
+    Start {
         #[arg(long, default_value_t = false)]
         debug: bool,
         #[arg(long, default_value = None)]
@@ -56,90 +54,50 @@ enum ConfigCommand {
     Show {},
 }
 
-#[derive(Subcommand)]
-enum RunCommand {}
-
 fn main() {
     simple_logger::init_utc().unwrap();
     let cli = Cli::parse();
 
     match cli.command {
         Command::Config { command } => match command {
-            // ConfigCommand::Show {} => match Config::init() {
-            //     Ok(cfg) => cfg.pretty_print(),
-            //     Err(e) => error!("{}", e),
-            // },
-            ConfigCommand::Show {} => (),
+            ConfigCommand::Show {} => match load_workspace() {
+                Ok(workspace) => workspace.config.pretty_print(),
+                Err(e) => error!("{:#}", e),
+            },
         },
-        Command::Run { debug, prompt } => {
-            let flags = Rc::new(Flags { debug, prompt });
-            let workspace = Workspace::new(current_dir().unwrap()).unwrap();
-            println!("{}", workspace.cache_key());
-            return ();
-            // if let Ok(config) = Config::init() {
-            //     info!("Welcome to claudestine!");
-            //     let container = Container::new(&config, flags.clone());
-            //     if let Ok(()) = container.build(false) {
-            //         // container.start(flags).unwrap()
-            //     } else {
-            //         error!("Couldn't build the container. Try running it with --debug");
-            //     }
-            // } else {
-            //     error!("Couldn't initialize the configuration");
-            // }
-        }
+        Command::Start { debug, prompt } => match load_workspace() {
+            Ok(workspace) => {
+                info!("Welcome to claudestine!");
+                let container = Container::new(&workspace, Rc::new(Flags { debug, prompt }));
+                if let Err(e) = container.start() {
+                    error!("{:#}", e);
+                    if !debug {
+                        error!("Try running it with --debug");
+                    }
+                }
+            }
+            Err(e) => error!("{:#}", e),
+        },
         Command::Init { force } => {
-            // if Config::config_directory().exists() {
-            //     if !force {
-            //         info!("Claudestine is already initialized. Skipping...");
-            //         return;
-            //     } else {
-            //         remove_dir_all(Config::config_directory()).unwrap();
-            //         create_dir(Config::config_directory()).unwrap();
-            //     }
-            // } else {
-            //     create_dir(Config::config_directory()).unwrap();
-            // }
-            // if let Some(project_identifier) = current_dir().unwrap().file_name() {
-            //     fs::write(
-            //         Config::config_file_path(),
-            //         format!(
-            //             "workspace_identifier = \"{}\"\nignore_files = []\n",
-            //             project_identifier.to_str().unwrap()
-            //         ),
-            //     )
-            //     .map_err(|_| "Couldn't write to config file.")
-            //     .unwrap();
-            //     fs::write(
-            //         Config::default_dockerfile_path(),
-            //         include_bytes!("../assets/Dockerfile"),
-            //     )
-            //     .map_err(|_| "Couldn't write to Dockerfile.")
-            //     .unwrap();
-            //     fs::write(Config::default_isolates_path(), "")
-            //         .map_err(|_| "Couldn't create the isolates file.")
-            //         .unwrap();
-            //     info!("Claudestine successfully initialized.")
-            // } else {
-            //     error!("Couldn't read the current directories name");
-            // }
+            if let Err(e) = init(force) {
+                error!("Couldn't initialize Claudestine: {:#}", e);
+            }
         }
-        Command::Build { debug } => {
-            // if let Ok(config) = Config::init() {
-            //     let container = Container::new(
-            //         &config,
-            //         Rc::new(Flags {
-            //             debug,
-            //             prompt: None,
-            //         }),
-            //     );
-            //     if let Err(e) = container.build(true) {
-            //         error!("Couldn't build the container: {}", e);
-            //     }
-            // } else {
-            //     error!("Couldn't initialize the configuration");
-            // }
-        }
+        Command::Build { debug } => match load_workspace() {
+            Ok(workspace) => {
+                let container = Container::new(
+                    &workspace,
+                    Rc::new(Flags {
+                        debug,
+                        prompt: None,
+                    }),
+                );
+                if let Err(e) = container.build(true) {
+                    error!("Couldn't build the container: {:#}", e);
+                }
+            }
+            Err(e) => error!("{:#}", e),
+        },
         Command::Setup {} => {
             info!("Setting up Claudestine...");
             if let Err(e) = setup::setup() {
@@ -213,4 +171,14 @@ fn main() {
             }
         }
     }
+}
+
+fn load_workspace() -> Result<Workspace> {
+    Workspace::new(current_dir()?).context("Couldn't load the workspace")
+}
+
+fn init(force: bool) -> Result<()> {
+    Workspace::init(current_dir()?, force)?;
+    info!("Claudestine successfully initialized.");
+    Ok(())
 }

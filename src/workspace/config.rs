@@ -1,6 +1,6 @@
-use std::{env::current_dir, fs, path::PathBuf};
+use std::{fs, path::Path};
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result};
 use log::debug;
 use serde::Deserialize;
 
@@ -25,31 +25,10 @@ impl Config {
         debug!("{:#?}", self);
     }
 
-    pub fn default() -> Self {
-        let current_folder = current_dir()
-            .unwrap()
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string();
-        Self {
-            workspace_identifier: current_folder,
-            dockerfile_path: None,
-            ignore_files: Vec::new(),
-            include_claudestine_assets: Some(false),
-            custom_mappings: Some(Vec::new()),
-        }
-    }
-
-    pub fn parse(path: &PathBuf) -> Result<Self> {
-        ensure!(path.exists(), "Config file doesn't exist.");
+    pub fn parse(path: &Path) -> Result<Self> {
         let file_content = fs::read_to_string(path)
-            .map_err(|_| anyhow!("Couldn't read the config file."))
-            .unwrap();
-        let toml_config = toml::from_str(&file_content)
-            .map_err(|e| anyhow!("Couldn't parse config file {:?}", e))
-            .unwrap();
-        Ok(toml_config)
+            .with_context(|| format!("Couldn't read the config file {}", path.display()))?;
+        toml::from_str(&file_content)
+            .with_context(|| format!("Couldn't parse the config file {}", path.display()))
     }
 }

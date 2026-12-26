@@ -3,92 +3,137 @@ pub mod env;
 mod ignore;
 mod volume;
 
-use std::{os::unix::process::CommandExt, path::PathBuf, process::Command, rc::Rc, str::FromStr};
+use std::{
+    os::unix::process::CommandExt,
+    process::{Command, Stdio},
+    rc::Rc,
+};
 
-use anyhow::Result;
-use log::info;
+use anyhow::{Result, bail};
+use log::{info, warn};
 
 use crate::container::{
     env::EnvRecord,
     ignore::parse_ignore_rule_set,
     volume::{claudestine_config_mapping, volume_mappings_by_ignore_rule_sets},
 };
-
 use crate::workspace::Workspace;
 
-pub struct Container<'a> {
-    workspace: &'a Workspace,
-    debug: bool,
-}
+/// The process started inside the container, both for `docker run` and `docker exec`.
+const CLAUDE_EXECUTABLE: &str = "claude";
 
 pub struct Flags {
     pub debug: bool,
     pub prompt: Option<String>,
 }
 
+pub struct Container<'a> {
+    workspace: &'a Workspace,
+    flags: Rc<Flags>,
+}
+
 impl<'a> Container<'a> {
     pub fn new(workspace: &'a Workspace, flags: Rc<Flags>) -> Self {
-        Self {
-            workspace,
-            debug: flags.debug,
-        }
+        Self { workspace, flags }
     }
 
+    /// Builds the workspace image unconditionally.
     pub fn build(&self, no_cache: bool) -> Result<()> {
         info!("Building Dockerfile. This may take a while...");
+        let dockerfile = self.workspace.resolved_dockerfile_path();
+        let image_name = self.image_name();
         let mut command = Command::new("docker");
-        command.args(
-            [
-                "build",
-                "--file",
-                format!("{}", self.workspace.resolved_dockerfile_path().display()).as_str(),
-                "--tag",
-                self.image_name().as_str(),
-                { if no_cache { "--no-cache" } else { "" } },
-                ".",
-            ]
-            .iter()
-            .filter(|e| !(**e).eq("")),
-        );
-        if self.debug {
-            command.status().expect("Failed to run docker build");
+        command
+            .arg("build")
+            .arg("--file")
+            .arg(&dockerfile)
+            .arg("--tag")
+            .arg(&image_name);
+        if no_cache {
+            command.arg("--no-cache");
+        }
+        command.arg(".");
+        self.log_command(&command);
+
+        if self.flags.debug {
+            let status = command.status()?;
+            if !status.success() {
+                bail!("docker build failed with {}", status);
+            }
         } else {
-            command.output()?;
+            let output = command.output()?;
+            if !output.status.success() {
+                bail!(
+                    "docker build failed with {}:\n{}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+            }
         }
 
         info!("Built Dockerfile");
         Ok(())
     }
 
-    pub fn start_or_attach(&self, flags: Rc<Flags>) -> Result<()> {
-        if attachment::has_running_workspace_container(&self.workspace) {
-            // self.attach()
+    /// Entry point for both `start` and `attach`: attaches a new claude process to the
+    /// workspace container if one is already running, otherwise builds the image (if
+    /// needed) and starts a fresh container.
+    ///
+    /// On success this never returns, since the current process is replaced by docker.
+    pub fn start(&self) -> Result<()> {
+        if let Some(container_name) = self.running_container_name()? {
+            self.attach(&container_name)
+        } else {
+            self.ensure_image()?;
+            self.run()
         }
-        // self.start(flags)
-        Ok(())
     }
 
-    fn start(&self, flags: Rc<Flags>) -> Result<()> {
-        let environment_records: [Option<EnvRecord>; 0] = [];
+    /// Runs `docker exec` to spawn another claude process inside a running container.
+    fn attach(&self, container_name: &str) -> Result<()> {
+        if container_name != self.container_name() {
+            warn!(
+                "The running container {} was started with an outdated workspace configuration. \
+                 Stop it to pick up the changes.",
+                container_name
+            );
+        }
+        info!("Attaching to running container {}...", container_name);
+        let mut command = Command::new("docker");
+        command
+            .arg("exec")
+            .arg("--interactive")
+            .arg("--tty")
+            .arg("--env")
+            .arg("TERM=xterm-256color")
+            .arg(container_name);
+        self.push_claude_invocation(&mut command);
+        self.exec(command)
+    }
+
+    /// Runs `docker run` to start a new workspace container with claude as its main process.
+    fn run(&self) -> Result<()> {
         info!("Starting Claudestine...");
+        let environment_records: [Option<EnvRecord>; 0] = [];
+
         let mut mappings = volume_mappings_by_ignore_rule_sets(
             self.workspace
                 .ignore_files()
-                .iter()
-                .map(|i| parse_ignore_rule_set(PathBuf::from_str(i).unwrap()))
+                .into_iter()
+                .map(parse_ignore_rule_set)
                 .collect(),
         );
         if !self
             .workspace
             .config
             .include_claudestine_assets
-            .or(Some(false))
-            .unwrap()
+            .unwrap_or(false)
         {
             mappings.push(claudestine_config_mapping());
         }
-        let mut command_builder = Command::new("docker");
-        command_builder
+
+        let mut command = Command::new("docker");
+        command
             .arg("run")
             .arg("--rm")
             .arg("--interactive")
@@ -97,47 +142,106 @@ impl<'a> Container<'a> {
             .arg("TERM=xterm-256color")
             .arg("--name")
             .arg(self.container_name());
-        if flags.prompt.is_some() {
-            command_builder.arg(flags.prompt.clone().unwrap());
+        for environment_record in environment_records.iter().flatten() {
+            command.arg("--env").arg(environment_record.serialize());
         }
+        for mapping in mappings {
+            command.arg("--volume").arg(mapping.serialize());
+        }
+        command.arg(self.image_name());
+        self.push_claude_invocation(&mut command);
+        self.exec(command)
+    }
 
-        for environment_mapping in environment_records.iter().flatten() {
-            command_builder
-                .arg("--env")
-                .arg(environment_mapping.serialize());
+    /// Builds the image only if no image for the current cache key exists yet.
+    fn ensure_image(&self) -> Result<()> {
+        if self.image_exists()? {
+            info!("Using existing image {}", self.image_name());
+            Ok(())
+        } else {
+            self.build(false)
         }
-        for rule in mappings {
-            let arg = rule.serialize();
-            command_builder.arg("--volume").arg(arg.as_str());
+    }
+
+    fn image_exists(&self) -> Result<bool> {
+        let status = Command::new("docker")
+            .args(["image", "inspect", self.image_name().as_str()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        Ok(status.success())
+    }
+
+    /// Name of the running claudestine container of this workspace, regardless of the
+    /// cache key it was started with.
+    fn running_container_name(&self) -> Result<Option<String>> {
+        let prefix = self.container_name_prefix();
+        let output = Command::new("docker")
+            .args([
+                "ps",
+                "--filter",
+                format!("name=^{}", prefix).as_str(),
+                "--format",
+                "{{.Names}}",
+            ])
+            .output()?;
+        if !output.status.success() {
+            bail!(
+                "docker ps failed with {}:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
         }
-        command_builder.arg(self.image_name());
-        let cmd_str = std::iter::once(command_builder.get_program())
-            .chain(command_builder.get_args())
-            .map(|s| s.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if self.debug {
-            info!("Running: {}", cmd_str);
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .find(|name| name.starts_with(&prefix))
+            .map(str::to_owned))
+    }
+
+    fn push_claude_invocation(&self, command: &mut Command) {
+        command.arg(CLAUDE_EXECUTABLE);
+        if let Some(prompt) = &self.flags.prompt {
+            command.arg(prompt);
         }
-        let _ = command_builder.exec();
-        info!("Stopping Claudestine");
-        Ok(())
+    }
+
+    /// Replaces the current process with the given command. Only returns on failure.
+    fn exec(&self, mut command: Command) -> Result<()> {
+        self.log_command(&command);
+        let error = command.exec();
+        bail!("Couldn't run docker: {}", error)
+    }
+
+    fn log_command(&self, command: &Command) {
+        if self.flags.debug {
+            let command_line = std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|s| s.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" ");
+            info!("Running: {}", command_line);
+        }
     }
 
     fn image_name(&self) -> String {
         format!(
             "{}-claudestine:{}-{}",
-            &self.workspace.identifier(),
+            self.workspace.identifier(),
             env!("CARGO_PKG_VERSION"),
-            &self.workspace.cache_key(),
+            self.workspace.cache_key(),
         )
+    }
+
+    fn container_name_prefix(&self) -> String {
+        format!("claudestine-{}--", self.workspace.identifier())
     }
 
     fn container_name(&self) -> String {
         format!(
-            "claudestine-{}--{}",
-            &self.workspace.identifier(),
-            &self.workspace.cache_key()
+            "{}{}",
+            self.container_name_prefix(),
+            self.workspace.cache_key()
         )
     }
 }

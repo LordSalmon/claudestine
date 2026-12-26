@@ -1,68 +1,82 @@
 use std::{
-    fs::{self, create_dir},
+    fs,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, bail};
 
 pub mod config;
 
+// Layout of a workspace, relative to its root directory.
+const CONFIG_DIRECTORY: &str = ".claudestine";
+const CONFIG_FILE: &str = ".claudestine/config.toml";
+const DEFAULT_DOCKERFILE: &str = ".claudestine/Dockerfile";
+const ISOLATES_FILE: &str = ".claudestine/isolates";
+const CLAUDESTINE_MD: &str = ".claudestine/CLAUDESTINE.md";
+
 pub struct Workspace {
     directory: PathBuf,
+    cache_key: String,
     pub config: config::Config,
 }
 
 impl Workspace {
-    pub fn config_directory() -> PathBuf {
-        Path::new(".claudestine").to_path_buf()
-    }
-
-    pub fn config_file_path() -> PathBuf {
-        Self::config_directory().join("config.toml")
-    }
-
-    pub fn default_dockerfile_path() -> PathBuf {
-        Self::config_directory().join("Dockerfile")
-    }
-
-    pub fn default_isolates_path() -> PathBuf {
-        Self::config_directory().join("isolates")
-    }
-
-    pub fn claudestine_md_path() -> PathBuf {
-        Self::config_directory().join("CLAUDESTINE.md")
-    }
-
-    pub fn resolved_dockerfile_path(&self) -> PathBuf {
-        if let Some(path) = &self.config.dockerfile_path {
-            let path_buf = PathBuf::from(path);
-            if path_buf.exists() {
-                path_buf
-            } else {
-                Self::default_dockerfile_path()
-            }
-        } else {
-            Self::default_dockerfile_path()
-        }
-    }
-
+    /// Opens an already initialized workspace rooted at `path`.
     pub fn new(path: PathBuf) -> Result<Self> {
-        if !Self::has_claudestine_initialized(&path) {
-            Err(anyhow!("Claudestine isn't initialized."))
-        } else {
-            if let Ok(config) = config::Config::parse(&path.join(Self::config_file_path())) {
-                Ok(Self {
-                    directory: path,
-                    config,
-                })
-            } else {
-                Err(anyhow!("Couldn't parse the config file."))
-            }
+        if !Self::is_initialized(&path) {
+            bail!(
+                "Claudestine isn't initialized in {}. Run `claudestine init` first.",
+                path.display()
+            );
         }
+        let config = config::Config::parse(&path.join(CONFIG_FILE))?;
+        let mut workspace = Self {
+            directory: path,
+            cache_key: String::new(),
+            config,
+        };
+        workspace.cache_key = workspace.compute_cache_key()?;
+        Ok(workspace)
     }
 
-    fn has_claudestine_initialized(path: &PathBuf) -> bool {
-        path.join(Self::config_directory()).exists() && path.join(Self::config_file_path()).exists()
+    /// Scaffolds `.claudestine/` under `path` and opens the resulting workspace.
+    ///
+    /// Existing files are kept, so running it again only adds files that are missing
+    /// (e.g. ones introduced by a newer claudestine version). With `force`, the whole
+    /// config directory is recreated from scratch.
+    pub fn init(path: PathBuf, force: bool) -> Result<Self> {
+        let config_directory = path.join(CONFIG_DIRECTORY);
+        if force && config_directory.exists() {
+            fs::remove_dir_all(&config_directory)
+                .with_context(|| format!("Couldn't remove {}", config_directory.display()))?;
+        }
+        fs::create_dir_all(&config_directory)
+            .with_context(|| format!("Couldn't create {}", config_directory.display()))?;
+
+        let identifier = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("workspace");
+        let config = format!(
+            "workspace_identifier = {}\nignore_files = []\ninclude_claudestine_assets = false\n",
+            toml::Value::String(identifier.to_string())
+        );
+        write_if_not_exists(&path.join(CONFIG_FILE), config.as_bytes())?;
+        write_if_not_exists(
+            &path.join(DEFAULT_DOCKERFILE),
+            include_bytes!("../../assets/Dockerfile"),
+        )?;
+        write_if_not_exists(
+            &path.join(CLAUDESTINE_MD),
+            include_bytes!("../../assets/CLAUDESTINE.md"),
+        )?;
+        write_if_not_exists(&path.join(ISOLATES_FILE), b"\n")?;
+
+        Self::new(path)
+    }
+
+    fn is_initialized(path: &Path) -> bool {
+        path.join(CONFIG_DIRECTORY).is_dir() && path.join(CONFIG_FILE).is_file()
     }
 
     pub fn identifier(&self) -> String {
@@ -73,65 +87,64 @@ impl Workspace {
             .collect()
     }
 
-    pub fn ignore_files(&self) -> Vec<String> {
-        let mut ignore_files = self.config.ignore_files.clone();
-        ignore_files.push(Self::default_isolates_path().to_str().unwrap().to_string());
-        ignore_files
+    /// Hash over everything that influences the image. Computed once when the
+    /// workspace is opened.
+    pub fn cache_key(&self) -> &str {
+        &self.cache_key
     }
 
-    pub fn cache_key(&self) -> String {
-        let paths = [
-            self.resolved_dockerfile_path(),
-            Self::config_file_path(),
-            Self::default_isolates_path(),
-        ]
-        .into_iter()
-        .chain(self.ignore_files().into_iter().map(PathBuf::from));
+    /// Absolute path of the Dockerfile to build.
+    pub fn resolved_dockerfile_path(&self) -> PathBuf {
+        self.directory.join(self.relative_dockerfile_path())
+    }
+
+    /// Absolute paths of all ignore files, including the isolates file.
+    pub fn ignore_files(&self) -> Vec<PathBuf> {
+        self.relative_ignore_files()
+            .into_iter()
+            .map(|path| self.directory.join(path))
+            .collect()
+    }
+
+    /// The configured Dockerfile if it exists, the default one otherwise.
+    fn relative_dockerfile_path(&self) -> PathBuf {
+        match &self.config.dockerfile_path {
+            Some(path) if self.directory.join(path).exists() => PathBuf::from(path),
+            _ => PathBuf::from(DEFAULT_DOCKERFILE),
+        }
+    }
+
+    fn relative_ignore_files(&self) -> Vec<PathBuf> {
+        self.config
+            .ignore_files
+            .iter()
+            .map(PathBuf::from)
+            .chain(std::iter::once(PathBuf::from(ISOLATES_FILE)))
+            .collect()
+    }
+
+    fn compute_cache_key(&self) -> Result<String> {
+        // Relative paths are hashed so the key doesn't depend on where the
+        // workspace is checked out.
+        let paths = [self.relative_dockerfile_path(), PathBuf::from(CONFIG_FILE)]
+            .into_iter()
+            .chain(self.relative_ignore_files());
         let mut hasher = blake3::Hasher::new();
         for path in paths {
-            let content = read_file(self.directory.join(&path));
-            hasher.update(&path.as_os_str().as_encoded_bytes());
+            let absolute = self.directory.join(&path);
+            let content = fs::read(&absolute)
+                .with_context(|| format!("Couldn't read {}", absolute.display()))?;
+            hasher.update(path.as_os_str().as_encoded_bytes());
             hasher.update(&(content.len() as u64).to_le_bytes());
-            hasher.update(&content.as_bytes());
+            hasher.update(&content);
         }
-        hasher.finalize().to_hex()[..16].to_string()
-    }
-
-    pub fn init(&self) -> Result<()> {
-        if !Self::config_directory().exists() {
-            create_dir(Self::config_directory()).unwrap();
-        }
-        write_if_not_exists(Self::config_file_path(), {
-            let workspace_identifier = self.identifier();
-            format!(
-                "workspace_identifier = \"{}\"\nignore_files = []\ninclude_claudestine_assets = false",
-                workspace_identifier
-            )
-        });
-        write_if_not_exists(
-            Self::default_dockerfile_path(),
-            String::from_utf8(include_bytes!("../../assets/Dockerfile").to_vec()).unwrap(),
-        );
-        write_if_not_exists(
-            Self::claudestine_md_path(),
-            String::from_utf8(include_bytes!("../../assets/CLAUDESTINE.md").to_vec()).unwrap(),
-        );
-        write_if_not_exists(Self::default_isolates_path(), "\n".to_string());
-        Ok(())
+        Ok(hasher.finalize().to_hex()[..16].to_string())
     }
 }
 
-fn write_if_not_exists(path: PathBuf, content: String) -> Result<()> {
+fn write_if_not_exists(path: &Path, content: &[u8]) -> Result<()> {
     if !path.exists() {
-        fs::write(&path, content)
-            .map_err(|_| format!("Couldn't write to file: {}", path.into_string().unwrap()))
-            .unwrap()
+        fs::write(path, content).with_context(|| format!("Couldn't write {}", path.display()))?;
     }
     Ok(())
-}
-
-fn read_file(path: PathBuf) -> String {
-    fs::read_to_string(&path)
-        .map_err(|_| format!("Couldn't read file {}", path.to_string_lossy()))
-        .unwrap()
 }
