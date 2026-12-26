@@ -3,6 +3,7 @@ use std::{env::current_dir, rc::Rc};
 use anyhow::{Context, Result};
 use log::{error, info};
 mod container;
+mod credentials;
 mod setup;
 mod workspace;
 

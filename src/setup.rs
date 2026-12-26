@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Result, bail};
 use log::info;
 
-use crate::container::env::credentials_record;
+use crate::credentials::credentials_record;
 
 pub fn setup() -> Result<()> {
     if OS != "macos" {
