@@ -113,6 +113,8 @@ Stop all running claudestine containers, then run `claudestine update`. Existing
 
    Also check exceptions with wildcards like `!config/*.env`. They had no effect before, but now make the matching files visible.
 
+Unknown keys in `config.toml` are now an error instead of being ignored, so typos no longer go unnoticed.
+
 `claudestine run` is now called `claudestine start`, the old name still works. If claudestine is already running in a workspace, `start` attaches to that container instead of starting a second one. When you're done, `claudestine cleanup` removes the unused images of all versions.
 
 ## Notes

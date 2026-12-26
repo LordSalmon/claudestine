@@ -98,6 +98,7 @@ fn parse_short_mapping(spec: &str) -> Result<CustomMapping, String> {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub workspace_identifier: String,
     pub ignore_files: Vec<String>,
@@ -115,6 +116,7 @@ pub struct Config {
 
 /// Personal overrides on top of [`Config`]. Every field is optional.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LocalConfig {
     workspace_identifier: Option<String>,
     #[serde(default)]
@@ -273,5 +275,17 @@ mod tests {
         for path in ["", "/", "relative/app", "~/app", "/usr/../app", "/app:ro"] {
             assert!(validate_mount_path(path).is_err(), "{path:?}");
         }
+    }
+
+    #[test]
+    fn rejects_unknown_keys() {
+        let config = "workspace_identifier = \"a\"\nignore_files = []\nmount_paht = \"/a\"";
+        let error = toml::from_str::<Config>(config).unwrap_err().to_string();
+        assert!(error.contains("mount_paht"), "{error}");
+
+        let error = toml::from_str::<LocalConfig>("ignore_file = [\".env\"]")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("ignore_file"), "{error}");
     }
 }
