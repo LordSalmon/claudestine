@@ -36,6 +36,7 @@ impl VolumeMapping {
 
 pub fn volume_mappings_by_ignore_rule_sets(
     root: &Path,
+    mount_path: &Path,
     ignore_rule_sets: Vec<IgnoreRuleSet>,
 ) -> Vec<VolumeMapping> {
     let mut mappings = Vec::new();
@@ -45,11 +46,11 @@ pub fn volume_mappings_by_ignore_rule_sets(
     if let Some(claude_config_file) = claude_config_file_mapping() {
         mappings.push(claude_config_file);
     }
-    mappings.push(base_mapping());
+    mappings.push(base_mapping(mount_path));
     mappings.extend(ignore_rule_sets.iter().flat_map(|rs| {
         rs.rules
             .iter()
-            .flat_map(|r| mapping_by_ignore_rule(root, r))
+            .flat_map(|r| mapping_by_ignore_rule(root, mount_path, r))
     }));
     unique_destinations(mappings)
 }
@@ -71,7 +72,11 @@ fn unique_destinations(mappings: Vec<VolumeMapping>) -> Vec<VolumeMapping> {
     unique
 }
 
-fn mapping_by_ignore_rule(root: &Path, ignore_rule: &IgnoreRule) -> Vec<VolumeMapping> {
+fn mapping_by_ignore_rule(
+    root: &Path,
+    mount_path: &Path,
+    ignore_rule: &IgnoreRule,
+) -> Vec<VolumeMapping> {
     ignore_rule
         .files
         .iter()
@@ -86,17 +91,17 @@ fn mapping_by_ignore_rule(root: &Path, ignore_rule: &IgnoreRule) -> Vec<VolumeMa
             };
             VolumeMapping {
                 source,
-                destination: workdir().join(f.strip_prefix("/").unwrap_or(f)),
+                destination: mount_path.join(f.strip_prefix("/").unwrap_or(f)),
                 readonly: false,
             }
         })
         .collect()
 }
 
-fn base_mapping() -> VolumeMapping {
+fn base_mapping(mount_path: &Path) -> VolumeMapping {
     VolumeMapping {
         source: Some(Path::new(".").to_path_buf()),
-        destination: workdir(),
+        destination: mount_path.to_path_buf(),
         readonly: false,
     }
 }
@@ -131,10 +136,10 @@ fn claude_config_file_mapping() -> Option<VolumeMapping> {
     }
 }
 
-pub fn claudestine_config_mapping() -> VolumeMapping {
+pub fn claudestine_config_mapping(mount_path: &Path) -> VolumeMapping {
     VolumeMapping {
         source: None,
-        destination: workdir().join(".claudestine"),
+        destination: mount_path.join(".claudestine"),
         readonly: false,
     }
 }
@@ -143,20 +148,21 @@ fn container_user_dir() -> PathBuf {
     Path::new("/root").to_path_buf()
 }
 
-fn workdir() -> PathBuf {
-    Path::new("/usr").join("src").join("claudestine")
-}
-
 fn empty_file_mount() -> PathBuf {
     PathBuf::from("/dev/null")
 }
 
-/// A user-configured bind mount. `destination` is taken relative to the container's
-/// workdir unless it's absolute.
-pub fn custom_mapping(source: PathBuf, destination: &str, readonly: bool) -> VolumeMapping {
+/// A user-configured bind mount. `destination` is taken relative to
+/// `mount_path` unless it's absolute.
+pub fn custom_mapping(
+    mount_path: &Path,
+    source: PathBuf,
+    destination: &str,
+    readonly: bool,
+) -> VolumeMapping {
     VolumeMapping {
         source: Some(source),
-        destination: workdir().join(destination),
+        destination: mount_path.join(destination),
         readonly,
     }
 }
@@ -196,20 +202,21 @@ mod tests {
                     .collect(),
             })
             .collect();
-        serialized(&volume_mappings_by_ignore_rule_sets(root.path(), rule_sets))
-            .into_iter()
-            .filter(|mapping| mapping.contains("/usr/src/claudestine/"))
-            .collect()
+        serialized(&volume_mappings_by_ignore_rule_sets(
+            root.path(),
+            Path::new("/usr/src/app"),
+            rule_sets,
+        ))
+        .into_iter()
+        .filter(|mapping| mapping.contains("/usr/src/app/"))
+        .collect()
     }
 
     #[test]
     fn paths_in_several_ignore_files_are_mounted_once() {
         assert_eq!(
             mounts(&[&[".env", "secrets/"], &[".env", "./.env", "secrets"]]),
-            [
-                "/dev/null:/usr/src/claudestine/.env",
-                "/usr/src/claudestine/secrets/"
-            ]
+            ["/dev/null:/usr/src/app/.env", "/usr/src/app/secrets/"]
         );
     }
 
@@ -222,34 +229,36 @@ mod tests {
             let ignore_files: Vec<&[&str]> = ignore_files.iter().map(|f| f.as_slice()).collect();
             assert_eq!(
                 mounts(&ignore_files),
-                [
-                    "./.env:/usr/src/claudestine/.env",
-                    "./secrets:/usr/src/claudestine/secrets"
-                ]
+                ["./.env:/usr/src/app/.env", "./secrets:/usr/src/app/secrets"]
             );
         }
     }
 
     #[test]
     fn custom_mappings_resolve_the_container_path() {
+        let mount_path = Path::new("/usr/src/app");
         let mappings = [
-            custom_mapping("/a".into(), "relative", false),
-            custom_mapping("/b".into(), "/absolute", true),
+            custom_mapping(mount_path, "/a".into(), "relative", false),
+            custom_mapping(mount_path, "/b".into(), "/absolute", true),
         ];
         assert_eq!(
             serialized(&mappings),
-            ["/a:/usr/src/claudestine/relative", "/b:/absolute:ro"]
+            ["/a:/usr/src/app/relative", "/b:/absolute:ro"]
         );
     }
 
     #[test]
     fn custom_mappings_replace_earlier_ones_with_the_same_destination() {
-        let mut mappings = vec![base_mapping(), claudestine_config_mapping()];
+        let mount_path = Path::new("/usr/src/app");
+        let mut mappings = vec![
+            base_mapping(mount_path),
+            claudestine_config_mapping(mount_path),
+        ];
         apply_custom_mappings(
             &mut mappings,
             vec![
-                custom_mapping("/a".into(), ".claudestine", false),
-                custom_mapping("/b".into(), ".claudestine/", true),
+                custom_mapping(mount_path, "/a".into(), ".claudestine", false),
+                custom_mapping(mount_path, "/b".into(), ".claudestine/", true),
             ],
         );
         assert_eq!(mappings.len(), 2);

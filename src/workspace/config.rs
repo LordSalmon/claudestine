@@ -1,6 +1,9 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Component, Path},
+};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use log::debug;
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -103,6 +106,8 @@ pub struct Config {
     #[serde(default)]
     pub build_files: Vec<String>,
     pub dockerfile_path: Option<String>,
+    /// Absolute path in the container the workspace is mounted at.
+    pub mount_path: Option<String>,
     pub include_claudestine_assets: Option<bool>,
     #[serde(default)]
     pub custom_mappings: Vec<CustomMapping>,
@@ -117,6 +122,7 @@ struct LocalConfig {
     #[serde(default)]
     build_files: Vec<String>,
     dockerfile_path: Option<String>,
+    mount_path: Option<String>,
     include_claudestine_assets: Option<bool>,
     #[serde(default)]
     custom_mappings: Vec<CustomMapping>,
@@ -133,6 +139,9 @@ impl Config {
         if local_path.exists() {
             config.apply_local(parse_file(local_path)?);
         }
+        if let Some(mount_path) = &config.mount_path {
+            validate_mount_path(mount_path)?;
+        }
         Ok(config)
     }
 
@@ -142,6 +151,7 @@ impl Config {
             self.workspace_identifier = identifier;
         }
         self.dockerfile_path = local.dockerfile_path.or(self.dockerfile_path.take());
+        self.mount_path = local.mount_path.or(self.mount_path.take());
         self.include_claudestine_assets = local
             .include_claudestine_assets
             .or(self.include_claudestine_assets);
@@ -149,6 +159,21 @@ impl Config {
         self.build_files.extend(local.build_files);
         self.custom_mappings.extend(local.custom_mappings);
     }
+}
+
+fn validate_mount_path(mount_path: &str) -> Result<()> {
+    let path = Path::new(mount_path);
+    let valid = path.is_absolute()
+        && path.parent().is_some()
+        && !path.components().any(|c| c == Component::ParentDir)
+        && !mount_path.contains(':');
+    ensure!(
+        valid,
+        "Invalid mount_path \"{}\": expected an absolute container path other than `/`, \
+         without `..` or `:`",
+        mount_path
+    );
+    Ok(())
 }
 
 fn parse_file<T: DeserializeOwned>(path: &Path) -> Result<T> {
@@ -170,6 +195,7 @@ mod tests {
             ignore_files = [".gitignore"]
             build_files = ["mise.toml"]
             dockerfile_path = "Dockerfile"
+            mount_path = "/usr/src/shared"
             include_claudestine_assets = true
             custom_mappings = ["/a:/a"]
             "#,
@@ -179,6 +205,7 @@ mod tests {
             r#"
             ignore_files = ["private"]
             build_files = ["mise.local.toml"]
+            mount_path = "/usr/src/mine"
             include_claudestine_assets = false
             custom_mappings = ["/b:/b:ro"]
             "#,
@@ -189,6 +216,7 @@ mod tests {
 
         assert_eq!(config.workspace_identifier, "shared");
         assert_eq!(config.dockerfile_path.as_deref(), Some("Dockerfile"));
+        assert_eq!(config.mount_path.as_deref(), Some("/usr/src/mine"));
         assert_eq!(config.include_claudestine_assets, Some(false));
         assert_eq!(config.ignore_files, [".gitignore", "private"]);
         assert_eq!(config.build_files, ["mise.toml", "mise.local.toml"]);
@@ -234,6 +262,16 @@ mod tests {
             r#"{ host = "/a", mapped = "/b", typo = true }"#,
         ] {
             assert!(parse_mapping(toml).is_err(), "{toml}");
+        }
+    }
+
+    #[test]
+    fn validates_the_mount_path() {
+        for path in ["/usr/src/app", "/work/", "/with space"] {
+            assert!(validate_mount_path(path).is_ok(), "{path:?}");
+        }
+        for path in ["", "/", "relative/app", "~/app", "/usr/../app", "/app:ro"] {
+            assert!(validate_mount_path(path).is_err(), "{path:?}");
         }
     }
 }

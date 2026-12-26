@@ -6,6 +6,7 @@ Claudestine runs Claude Code in a Docker container that hides sensitive host fil
 - `.claudestine/Dockerfile` defines this environment's tools. If a tool is missing, ask the user to add it there.
 - `build_files` in `config.toml` lists files the Dockerfile copies in. Changing one rebuilds the image on the next start.
 - `.claudestine/config.toml` holds the settings. The optional, gitignored `config.local.toml` next to it overrides and extends them per user.
+- `mount_path` in these two files sets where the workspace is mounted. Your memory and session history are stored per path, so changing it starts with empty ones.
 - `custom_mappings` in these two files defines which extra host paths you can see (e.g. screenshots, tmp dirs, other app output) and where they are mounted.
 - If the `.claudestine` files can't be found, `include_claudestine_assets` in `config.toml` is probably unset or `false`.
 

@@ -17,6 +17,9 @@ const DEFAULT_DOCKERFILE: &str = ".claudestine/Dockerfile";
 const ISOLATES_FILE: &str = ".claudestine/isolates";
 const CLAUDESTINE_MD: &str = ".claudestine/CLAUDESTINE.md";
 
+/// Where the workspace is mounted in the container if `mount_path` isn't configured.
+const DEFAULT_MOUNT_PATH: &str = "/usr/src/claudestine";
+
 pub struct Workspace {
     directory: PathBuf,
     cache_key: String,
@@ -70,6 +73,10 @@ impl Workspace {
              ignore_files = []\n\
              include_claudestine_assets = false\n\
              \n\
+             # Where the workspace is mounted in the container. Claude keeps its memory and\n\
+             # session history per path, so it should be unique to the project.\n\
+             mount_path = \"/usr/src/{}\"\n\
+             \n\
              # Files the Dockerfile copies in, changing one rebuilds the image:\n\
              # build_files = [\"mise.toml\"]\n\
              \n\
@@ -78,7 +85,8 @@ impl Workspace {
              #     \"~/.ssh:/root/.ssh:ro\",\n\
              #     {{ host = \"../shared\", mapped = \"/shared\", readonly = true }},\n\
              # ]\n",
-            toml::Value::String(identifier.to_string())
+            toml::Value::String(identifier.to_string()),
+            sanitize_identifier(identifier)
         );
         write_if_not_exists(&path.join(CONFIG_FILE), config.as_bytes())?;
         write_if_not_exists(
@@ -107,12 +115,18 @@ impl Workspace {
         &self.directory
     }
 
+    /// Absolute path in the container the workspace is mounted at.
+    pub fn mount_path(&self) -> &Path {
+        Path::new(
+            self.config
+                .mount_path
+                .as_deref()
+                .unwrap_or(DEFAULT_MOUNT_PATH),
+        )
+    }
+
     pub fn identifier(&self) -> String {
-        self.config
-            .workspace_identifier
-            .chars()
-            .map(|c| if c.is_alphanumeric() { c } else { '_' })
-            .collect()
+        sanitize_identifier(&self.config.workspace_identifier)
     }
 
     /// Hash over the claudestine version and the files that influence the image.
@@ -201,6 +215,13 @@ impl Workspace {
         }
         Ok(hasher.finalize().to_hex()[..16].to_string())
     }
+}
+
+fn sanitize_identifier(identifier: &str) -> String {
+    identifier
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect()
 }
 
 fn clear_directory_except(directory: &Path, keep: &Path) -> Result<()> {
@@ -314,6 +335,10 @@ mod tests {
         let workspace = Workspace::init(directory, false).unwrap();
         assert_eq!(workspace.config.workspace_identifier, "my \"quoted\" app");
         assert_eq!(workspace.identifier(), "my__quoted__app");
+        assert_eq!(
+            workspace.mount_path(),
+            Path::new("/usr/src/my__quoted__app")
+        );
     }
 
     #[test]

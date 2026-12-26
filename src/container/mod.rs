@@ -125,6 +125,7 @@ impl<'a> Container<'a> {
     fn run_command(&self) -> Result<Command> {
         let mut mappings = volume_mappings_by_ignore_rule_sets(
             self.workspace.directory(),
+            self.workspace.mount_path(),
             self.workspace
                 .ignore_files()
                 .into_iter()
@@ -137,7 +138,7 @@ impl<'a> Container<'a> {
             .include_claudestine_assets
             .unwrap_or(false)
         {
-            mappings.push(claudestine_config_mapping());
+            mappings.push(claudestine_config_mapping(self.workspace.mount_path()));
         }
         apply_custom_mappings(&mut mappings, self.custom_mappings()?);
 
@@ -155,6 +156,10 @@ impl<'a> Container<'a> {
             // set it to claude, which would turn a `claude` command into a prompt.
             .arg("--entrypoint")
             .arg(CLAUDE_EXECUTABLE);
+        // Without a configured mount path, the WORKDIR of the Dockerfile stays in charge.
+        if let Some(mount_path) = &self.workspace.config.mount_path {
+            command.arg("--workdir").arg(mount_path);
+        }
         for mapping in mappings {
             command.arg("--volume").arg(mapping.serialize());
         }
@@ -174,7 +179,12 @@ impl<'a> Container<'a> {
                     .workspace
                     .resolve_host_path(&mapping.host)
                     .with_context(|| format!("Invalid custom mapping for {}", mapping.mapped))?;
-                Ok(custom_mapping(host, &mapping.mapped, mapping.readonly))
+                Ok(custom_mapping(
+                    self.workspace.mount_path(),
+                    host,
+                    &mapping.mapped,
+                    mapping.readonly,
+                ))
             })
             .collect()
     }
@@ -440,6 +450,37 @@ mod tests {
                 "{config:?}"
             );
         }
+    }
+
+    #[test]
+    fn mount_path_moves_the_workspace_and_the_workdir() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join(".env"), "").unwrap();
+        let config = "mount_path = \"/work/app\"\ncustom_mappings = [\"/:rel\"]";
+        let workspace = workspace(root.path(), config);
+        fs::write(root.path().join(".claudestine/isolates"), ".env").unwrap();
+
+        let run = args(&container(&workspace, None).run_command().unwrap());
+        assert_eq!(values(&run, "--workdir"), ["/work/app"]);
+        let volumes = values(&run, "--volume");
+        assert_eq!(
+            volumes[volumes.len() - 4..],
+            [
+                ".:/work/app",
+                "/dev/null:/work/app/.env",
+                "/work/app/.claudestine",
+                "/:/work/app/rel"
+            ]
+        );
+    }
+
+    #[test]
+    fn default_mount_path_keeps_the_workdir_of_the_dockerfile() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = workspace(root.path(), "");
+        let run = args(&container(&workspace, None).run_command().unwrap());
+        assert!(values(&run, "--workdir").is_empty());
+        assert!(values(&run, "--volume").contains(&".:/usr/src/claudestine".to_string()));
     }
 
     #[test]

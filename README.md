@@ -34,6 +34,14 @@ This creates a new folder `.claudestine` in which you can find `config.toml`, `D
 
 `config.toml` lets you specify more isolate files, but for most cases `isolates` should suffice
 
+`mount_path` sets where the workspace is mounted in the container, which is also the directory Claude starts in:
+
+```toml
+mount_path = "/usr/src/my-app"
+```
+
+Claude keeps its memory and session history per path, so use a different one for each project to keep them apart. `claudestine init` sets it to `/usr/src/<folder name>` for new workspaces. Without it, the workspace is mounted at `/usr/src/claudestine`, and Claude starts in the `WORKDIR` of the `Dockerfile`. After changing it, Claude no longer finds the memory and sessions stored for the old path.
+
 `config.toml` also lets you mount additional host paths into the container, similar to volumes in docker compose:
 
 ```toml
@@ -43,7 +51,7 @@ custom_mappings = [
 ]
 ```
 
-Host paths may start with `~` and are otherwise relative to the workspace root; they must exist. Container paths are relative to the container's working directory unless absolute. A custom mapping replaces a built-in one with the same container path.
+Host paths may start with `~` and are otherwise relative to the workspace root; they must exist. Container paths are relative to `mount_path` unless absolute. A custom mapping replaces a built-in one with the same container path.
 
 The image is only rebuilt when the claudestine version or the configuration (`config.toml`, `config.local.toml`, `Dockerfile` or an ignore file) changes. If your `Dockerfile` copies files from the workspace, list them in `build_files`, so that changing one of them also rebuilds the image on the next start:
 
@@ -61,6 +69,41 @@ For personal settings, create `.claudestine/config.local.toml`. It is ignored by
 - Install tools claude code may be using
 
 `isolates` is an file where you can specify the files and directories which Claude Code shouldn't be able to read. In most cases, you can just copy and paste your `.gitignore` file contents here but there may be exceptions.
+
+## Updating from 0.6.0 to 1.0.0
+
+Stop all running claudestine containers, then run `claudestine update`. Existing workspaces keep working, but do the following once in each of them:
+
+1. Run `claudestine init`. It only adds missing files (e.g. `.claudestine/.gitignore`) and keeps your existing ones. Don't use `--force`, it would reset them.
+
+2. Give the project its own path in the container. Before 1.0.0, every workspace was mounted at `/usr/src/claudestine`, so all projects shared one Claude memory and session history. Add this to `.claudestine/config.toml`:
+
+   ```toml
+   mount_path = "/usr/src/my-app"
+   ```
+
+   If your `Dockerfile` or other files refer to `/usr/src/claudestine`, adjust them too.
+
+3. Claude starts with an empty memory at the new path. To keep the old one, copy it on the host. The folder name is the mount path with every character except letters and digits replaced by `-`:
+
+   ```bash
+   mkdir -p ~/.claude/projects/-usr-src-my-app
+   cp -r ~/.claude/projects/-usr-src-claudestine/memory ~/.claude/projects/-usr-src-my-app/
+   ```
+
+   The old memory contains notes from all your projects, so delete the ones that don't belong to this project from the copy. Past sessions aren't moved, they stay in the old folder.
+
+4. If your `Dockerfile` copies files from the workspace, list them in `build_files`. The image is no longer built on every start, so changes to these files would go unnoticed otherwise.
+
+5. Check your ignore files for comments without a space before the `#`. `.env#note` used to hide `.env`, but now refers to a file with that full name, so **`.env` would become visible**. Write `.env # note` instead. This finds such lines:
+
+   ```bash
+   grep -nE '[^[:space:]]#' .claudestine/isolates
+   ```
+
+   Also check exceptions with wildcards like `!config/*.env`. They had no effect before, but now make the matching files visible.
+
+`claudestine run` is now called `claudestine start`, the old name still works. If claudestine is already running in a workspace, `start` attaches to that container instead of starting a second one. When you're done, `claudestine cleanup` removes the unused images of all versions.
 
 ## Notes
 
