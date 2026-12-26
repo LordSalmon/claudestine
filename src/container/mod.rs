@@ -56,20 +56,10 @@ impl<'a> Container<'a> {
         command.arg(".");
         self.log_command(&command);
 
-        if self.flags.debug {
-            let status = command.status()?;
-            if !status.success() {
-                bail!("docker build failed with {}", status);
-            }
-        } else {
-            let output = command.output()?;
-            if !output.status.success() {
-                bail!(
-                    "docker build failed with {}:\n{}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stderr).trim()
-                );
-            }
+        // Docker's output stays visible, since a build can take minutes.
+        let status = command.status()?;
+        if !status.success() {
+            bail!("docker build failed with {}", status);
         }
 
         info!("Built Dockerfile");
