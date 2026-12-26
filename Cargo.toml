@@ -4,11 +4,12 @@ version = "0.6.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0.102"
-clap = { version = "4.6.1", features = ["derive"] }
-glob = "0.3.3"
-log = "0.4.31"
+anyhow = "1.0.105"
+blake3 = "1.8.9"
+clap = { version = "4.6.10", features = ["derive"] }
+glob = "0.3.4"
+log = "0.4.35"
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.150"
+serde_json = "1.0.157"
 simple_logger = "5.2.0"
-toml = "1.1.2"
+toml = "1.2.3+spec-1.1.0"
