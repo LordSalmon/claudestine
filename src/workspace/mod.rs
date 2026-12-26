@@ -104,8 +104,8 @@ impl Workspace {
             .collect()
     }
 
-    /// Hash over everything that influences the image. Computed once when the
-    /// workspace is opened.
+    /// Hash over the claudestine version and the files that influence the image.
+    /// Computed once when the workspace is opened.
     pub fn cache_key(&self) -> &str {
         &self.cache_key
     }
@@ -168,6 +168,10 @@ impl Workspace {
             .chain(local_config)
             .chain(self.relative_ignore_files());
         let mut hasher = blake3::Hasher::new();
+        // A new claudestine version may build or start the container differently.
+        let version = env!("CARGO_PKG_VERSION");
+        hasher.update(&(version.len() as u64).to_le_bytes());
+        hasher.update(version.as_bytes());
         for path in paths {
             let absolute = self.directory.join(&path);
             let content = fs::read(&absolute)
