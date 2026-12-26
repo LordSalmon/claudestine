@@ -10,6 +10,9 @@ pub mod config;
 // Layout of a workspace, relative to its root directory.
 const CONFIG_DIRECTORY: &str = ".claudestine";
 const CONFIG_FILE: &str = ".claudestine/config.toml";
+/// Optional personal overrides, not checked in.
+const LOCAL_CONFIG_FILE: &str = ".claudestine/config.local.toml";
+const GITIGNORE_FILE: &str = ".claudestine/.gitignore";
 const DEFAULT_DOCKERFILE: &str = ".claudestine/Dockerfile";
 const ISOLATES_FILE: &str = ".claudestine/isolates";
 const CLAUDESTINE_MD: &str = ".claudestine/CLAUDESTINE.md";
@@ -29,7 +32,7 @@ impl Workspace {
                 path.display()
             );
         }
-        let config = config::Config::parse(&path.join(CONFIG_FILE))?;
+        let config = config::Config::load(&path.join(CONFIG_FILE), &path.join(LOCAL_CONFIG_FILE))?;
         let mut workspace = Self {
             directory: path,
             cache_key: String::new(),
@@ -43,12 +46,13 @@ impl Workspace {
     ///
     /// Existing files are kept, so running it again only adds files that are missing
     /// (e.g. ones introduced by a newer claudestine version). With `force`, the whole
-    /// config directory is recreated from scratch.
+    /// config directory is recreated from scratch, except for the local config: it isn't
+    /// checked in, so it couldn't be recovered.
     pub fn init(path: PathBuf, force: bool) -> Result<Self> {
         let config_directory = path.join(CONFIG_DIRECTORY);
         if force && config_directory.exists() {
-            fs::remove_dir_all(&config_directory)
-                .with_context(|| format!("Couldn't remove {}", config_directory.display()))?;
+            clear_directory_except(&config_directory, &path.join(LOCAL_CONFIG_FILE))
+                .with_context(|| format!("Couldn't clear {}", config_directory.display()))?;
         }
         fs::create_dir_all(&config_directory)
             .with_context(|| format!("Couldn't create {}", config_directory.display()))?;
@@ -58,7 +62,8 @@ impl Workspace {
             .and_then(|name| name.to_str())
             .unwrap_or("workspace");
         let config = format!(
-            "workspace_identifier = {}\n\
+            "# Personal overrides go into config.local.toml (same keys, ignored by git).\n\
+             workspace_identifier = {}\n\
              ignore_files = []\n\
              include_claudestine_assets = false\n\
              \n\
@@ -79,6 +84,10 @@ impl Workspace {
             include_bytes!("../../assets/CLAUDESTINE.md"),
         )?;
         write_if_not_exists(&path.join(ISOLATES_FILE), b"\n")?;
+        write_if_not_exists(
+            &path.join(GITIGNORE_FILE),
+            include_bytes!("../../assets/gitignore"),
+        )?;
 
         Self::new(path)
     }
@@ -152,8 +161,11 @@ impl Workspace {
     fn compute_cache_key(&self) -> Result<String> {
         // Relative paths are hashed so the key doesn't depend on where the
         // workspace is checked out.
+        let local_config = Some(PathBuf::from(LOCAL_CONFIG_FILE))
+            .filter(|path| self.directory.join(path).exists());
         let paths = [self.relative_dockerfile_path(), PathBuf::from(CONFIG_FILE)]
             .into_iter()
+            .chain(local_config)
             .chain(self.relative_ignore_files());
         let mut hasher = blake3::Hasher::new();
         for path in paths {
@@ -166,6 +178,22 @@ impl Workspace {
         }
         Ok(hasher.finalize().to_hex()[..16].to_string())
     }
+}
+
+fn clear_directory_except(directory: &Path, keep: &Path) -> Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path == keep {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
 }
 
 fn write_if_not_exists(path: &Path, content: &[u8]) -> Result<()> {

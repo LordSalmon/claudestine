@@ -2,7 +2,7 @@ use std::{fs, path::Path};
 
 use anyhow::{Context, Result};
 use log::debug;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 
 /// A host path bind-mounted into the container, as configured in `custom_mappings`.
 #[derive(Debug, Deserialize)]
@@ -104,15 +104,85 @@ pub struct Config {
     pub custom_mappings: Vec<CustomMapping>,
 }
 
+/// Personal overrides on top of [`Config`]. Every field is optional.
+#[derive(Debug, Deserialize)]
+struct LocalConfig {
+    workspace_identifier: Option<String>,
+    #[serde(default)]
+    ignore_files: Vec<String>,
+    dockerfile_path: Option<String>,
+    include_claudestine_assets: Option<bool>,
+    #[serde(default)]
+    custom_mappings: Vec<CustomMapping>,
+}
+
 impl Config {
     pub fn pretty_print(&self) {
         debug!("{:#?}", self);
     }
 
-    pub fn parse(path: &Path) -> Result<Self> {
-        let file_content = fs::read_to_string(path)
-            .with_context(|| format!("Couldn't read the config file {}", path.display()))?;
-        toml::from_str(&file_content)
-            .with_context(|| format!("Couldn't parse the config file {}", path.display()))
+    /// Parses the config at `path` and applies the one at `local_path` on top, if it exists.
+    pub fn load(path: &Path, local_path: &Path) -> Result<Self> {
+        let mut config: Self = parse_file(path)?;
+        if local_path.exists() {
+            config.apply_local(parse_file(local_path)?);
+        }
+        Ok(config)
+    }
+
+    /// Single values are replaced, lists are extended.
+    fn apply_local(&mut self, local: LocalConfig) {
+        if let Some(identifier) = local.workspace_identifier {
+            self.workspace_identifier = identifier;
+        }
+        self.dockerfile_path = local.dockerfile_path.or(self.dockerfile_path.take());
+        self.include_claudestine_assets = local
+            .include_claudestine_assets
+            .or(self.include_claudestine_assets);
+        self.ignore_files.extend(local.ignore_files);
+        self.custom_mappings.extend(local.custom_mappings);
+    }
+}
+
+fn parse_file<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let file_content = fs::read_to_string(path)
+        .with_context(|| format!("Couldn't read the config file {}", path.display()))?;
+    toml::from_str(&file_content)
+        .with_context(|| format!("Couldn't parse the config file {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_config_replaces_values_and_extends_lists() {
+        let mut config: Config = toml::from_str(
+            r#"
+            workspace_identifier = "shared"
+            ignore_files = [".gitignore"]
+            dockerfile_path = "Dockerfile"
+            include_claudestine_assets = true
+            custom_mappings = ["/a:/a"]
+            "#,
+        )
+        .unwrap();
+        let local: LocalConfig = toml::from_str(
+            r#"
+            ignore_files = ["private"]
+            include_claudestine_assets = false
+            custom_mappings = ["/b:/b:ro"]
+            "#,
+        )
+        .unwrap();
+
+        config.apply_local(local);
+
+        assert_eq!(config.workspace_identifier, "shared");
+        assert_eq!(config.dockerfile_path.as_deref(), Some("Dockerfile"));
+        assert_eq!(config.include_claudestine_assets, Some(false));
+        assert_eq!(config.ignore_files, [".gitignore", "private"]);
+        let mapped: Vec<_> = config.custom_mappings.iter().map(|m| &m.mapped).collect();
+        assert_eq!(mapped, ["/a", "/b"]);
     }
 }

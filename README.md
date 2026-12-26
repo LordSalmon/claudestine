@@ -45,6 +45,8 @@ custom_mappings = [
 
 Host paths may start with `~` and are otherwise relative to the workspace root; they must exist. Container paths are relative to the container's working directory unless absolute. A custom mapping replaces a built-in one with the same container path.
 
+For personal settings, create `.claudestine/config.local.toml`. It is ignored by git (via `.claudestine/.gitignore`, run `claudestine init` again to add it to an existing workspace) and takes the same keys as `config.toml`, all of them optional. Single values replace the ones from `config.toml`, while `ignore_files` and `custom_mappings` are added to them. A local mapping replaces a shared one with the same container path.
+
 `Dockerfile` is the setup for the environment Claude Code will run in. In there you should:
 
 - Install languages you are using for in process syntax check and linting

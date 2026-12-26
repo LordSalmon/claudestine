@@ -140,9 +140,11 @@ pub fn custom_mapping(source: PathBuf, destination: &str, readonly: bool) -> Vol
     }
 }
 
-/// Appends the custom mappings, replacing any built-in mapping with the same
-/// destination (docker refuses duplicate mount points).
+/// Appends the custom mappings, each replacing any earlier mapping (built-in or custom)
+/// with the same destination (docker refuses duplicate mount points).
 pub fn apply_custom_mappings(mappings: &mut Vec<VolumeMapping>, custom: Vec<VolumeMapping>) {
-    mappings.retain(|m| !custom.iter().any(|c| c.destination == m.destination));
-    mappings.extend(custom);
+    for mapping in custom {
+        mappings.retain(|m| m.destination != mapping.destination);
+        mappings.push(mapping);
+    }
 }

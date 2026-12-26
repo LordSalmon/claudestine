@@ -4,8 +4,8 @@ Claudestine runs Claude Code in a Docker container that hides sensitive host fil
 
 - Files matching `.claudestine/isolates` (gitignore syntax) are hidden on purpose. If they look missing or empty, don't try to recover them.
 - `.claudestine/Dockerfile` defines this environment's tools. If a tool is missing, ask the user to add it there.
-- `.claudestine/compose.yaml` (and the gitignored `compose.override.yaml`) defines which extra host paths you can see (e.g. screenshots, tmp dirs, other app output). Look there for where these paths are mounted.
-- `.claudestine/config.toml` holds the remaining settings.
+- `.claudestine/config.toml` holds the settings. The optional, gitignored `config.local.toml` next to it overrides and extends them per user.
+- `custom_mappings` in these two files defines which extra host paths you can see (e.g. screenshots, tmp dirs, other app output) and where they are mounted.
 - If the `.claudestine` files can't be found, `include_claudestine_assets` in `config.toml` is probably unset or `false`.
 
 If something about the environment is unclear, check these files before guessing, and ask the user rather than working around a restriction.
