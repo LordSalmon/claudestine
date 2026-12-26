@@ -1,0 +1,21 @@
+# Claudestine
+
+Claudestine runs Claude Code in a Docker container that hides sensitive host files, so Claude can only see what the project allows.
+
+- Files matching `.claudestine/isolates` (gitignore syntax) are hidden on purpose. If they look missing or empty, don't try to recover them.
+- `.claudestine/Dockerfile` defines this environment's tools. If a tool is missing, ask the user to add it there.
+- `.claudestine/compose.yaml` (and the gitignored `compose.override.yaml`) defines which extra host paths you can see (e.g. screenshots, tmp dirs, other app output). Look there for where these paths are mounted.
+- `.claudestine/config.toml` holds the remaining settings.
+- If the `.claudestine` files can't be found, `include_claudestine_assets` in `config.toml` is probably unset or `false`.
+
+If something about the environment is unclear, check these files before guessing, and ask the user rather than working around a restriction.
+
+## Integration
+
+Example for `CLAUDE.md` / `AGENTS.md`:
+
+```markdown
+## Environment
+
+You may be running inside claudestine, a sandboxed Docker container. See @.claudestine/CLAUDESTINE.md for what that means and where to look when something is unclear. Whether that file is reachable depends on the claudestine settings (`include_claudestine_assets` in `.claudestine/config.toml`).
+```

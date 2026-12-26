@@ -1,29 +1,37 @@
+mod attachment;
 pub mod env;
 mod ignore;
 mod volume;
 
-use std::{os::unix::process::CommandExt, path::PathBuf, process::Command, str::FromStr};
+use std::{os::unix::process::CommandExt, path::PathBuf, process::Command, rc::Rc, str::FromStr};
 
 use anyhow::Result;
 use log::info;
 
-use crate::{
-    config::Config,
-    container::{
-        env::EnvRecord,
-        ignore::parse_ignore_rule_set,
-        volume::{claudestine_config_mapping, volume_mappings_by_ignore_rule_sets},
-    },
+use crate::container::{
+    env::EnvRecord,
+    ignore::parse_ignore_rule_set,
+    volume::{claudestine_config_mapping, volume_mappings_by_ignore_rule_sets},
 };
 
+use crate::workspace::Workspace;
+
 pub struct Container<'a> {
-    config: &'a Config,
+    workspace: &'a Workspace,
     debug: bool,
 }
 
+pub struct Flags {
+    pub debug: bool,
+    pub prompt: Option<String>,
+}
+
 impl<'a> Container<'a> {
-    pub fn new(config: &'a Config, debug: bool) -> Self {
-        Self { config, debug }
+    pub fn new(workspace: &'a Workspace, flags: Rc<Flags>) -> Self {
+        Self {
+            workspace,
+            debug: flags.debug,
+        }
     }
 
     pub fn build(&self, no_cache: bool) -> Result<()> {
@@ -33,7 +41,7 @@ impl<'a> Container<'a> {
             [
                 "build",
                 "--file",
-                format!("{}", self.config.dockerfile_path().display()).as_str(),
+                format!("{}", self.workspace.resolved_dockerfile_path().display()).as_str(),
                 "--tag",
                 self.image_name().as_str(),
                 { if no_cache { "--no-cache" } else { "" } },
@@ -52,17 +60,33 @@ impl<'a> Container<'a> {
         Ok(())
     }
 
-    pub fn start(&self) -> Result<()> {
+    pub fn start_or_attach(&self, flags: Rc<Flags>) -> Result<()> {
+        if attachment::has_running_workspace_container(&self.workspace) {
+            // self.attach()
+        }
+        // self.start(flags)
+        Ok(())
+    }
+
+    fn start(&self, flags: Rc<Flags>) -> Result<()> {
         let environment_records: [Option<EnvRecord>; 0] = [];
         info!("Starting Claudestine...");
         let mut mappings = volume_mappings_by_ignore_rule_sets(
-            self.config
+            self.workspace
                 .ignore_files()
                 .iter()
                 .map(|i| parse_ignore_rule_set(PathBuf::from_str(i).unwrap()))
                 .collect(),
         );
-        mappings.push(claudestine_config_mapping());
+        if !self
+            .workspace
+            .config
+            .include_claudestine_assets
+            .or(Some(false))
+            .unwrap()
+        {
+            mappings.push(claudestine_config_mapping());
+        }
         let mut command_builder = Command::new("docker");
         command_builder
             .arg("run")
@@ -70,7 +94,13 @@ impl<'a> Container<'a> {
             .arg("--interactive")
             .arg("--tty")
             .arg("--env")
-            .arg("TERM=xterm-256color");
+            .arg("TERM=xterm-256color")
+            .arg("--name")
+            .arg(self.container_name());
+        if flags.prompt.is_some() {
+            command_builder.arg(flags.prompt.clone().unwrap());
+        }
+
         for environment_mapping in environment_records.iter().flatten() {
             command_builder
                 .arg("--env")
@@ -96,9 +126,18 @@ impl<'a> Container<'a> {
 
     fn image_name(&self) -> String {
         format!(
-            "{}-claudestine:{}",
-            &self.config.workspace_identifier,
-            env!("CARGO_PKG_VERSION")
+            "{}-claudestine:{}-{}",
+            &self.workspace.identifier(),
+            env!("CARGO_PKG_VERSION"),
+            &self.workspace.cache_key(),
+        )
+    }
+
+    fn container_name(&self) -> String {
+        format!(
+            "claudestine-{}--{}",
+            &self.workspace.identifier(),
+            &self.workspace.cache_key()
         )
     }
 }

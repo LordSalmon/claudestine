@@ -1,8 +1,5 @@
-#[cfg(target_os = "macos")]
 use anyhow::{Result, bail};
-#[cfg(target_os = "macos")]
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "macos")]
 use std::process::Command;
 
 pub enum HostEnvVariable {
@@ -30,7 +27,6 @@ impl<'a> EnvRecord<'a> {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg(target_os = "macos")]
 struct ClaudeOAuth {
     access_token: String,
     refresh_token: String,
@@ -42,12 +38,10 @@ struct ClaudeOAuth {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg(target_os = "macos")]
 pub struct ClaudeCredentials {
     claude_ai_oauth: ClaudeOAuth,
 }
 
-#[cfg(target_os = "macos")]
 pub fn credentials_record() -> Result<Option<ClaudeCredentials>> {
     let output = Command::new("security")
         .args([
