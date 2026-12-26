@@ -98,6 +98,10 @@ fn parse_short_mapping(spec: &str) -> Result<CustomMapping, String> {
 pub struct Config {
     pub workspace_identifier: String,
     pub ignore_files: Vec<String>,
+    /// Files the Dockerfile copies into the image, relative to the workspace root.
+    /// Changing one of them rebuilds the image on the next start.
+    #[serde(default)]
+    pub build_files: Vec<String>,
     pub dockerfile_path: Option<String>,
     pub include_claudestine_assets: Option<bool>,
     #[serde(default)]
@@ -110,6 +114,8 @@ struct LocalConfig {
     workspace_identifier: Option<String>,
     #[serde(default)]
     ignore_files: Vec<String>,
+    #[serde(default)]
+    build_files: Vec<String>,
     dockerfile_path: Option<String>,
     include_claudestine_assets: Option<bool>,
     #[serde(default)]
@@ -140,6 +146,7 @@ impl Config {
             .include_claudestine_assets
             .or(self.include_claudestine_assets);
         self.ignore_files.extend(local.ignore_files);
+        self.build_files.extend(local.build_files);
         self.custom_mappings.extend(local.custom_mappings);
     }
 }
@@ -161,6 +168,7 @@ mod tests {
             r#"
             workspace_identifier = "shared"
             ignore_files = [".gitignore"]
+            build_files = ["mise.toml"]
             dockerfile_path = "Dockerfile"
             include_claudestine_assets = true
             custom_mappings = ["/a:/a"]
@@ -170,6 +178,7 @@ mod tests {
         let local: LocalConfig = toml::from_str(
             r#"
             ignore_files = ["private"]
+            build_files = ["mise.local.toml"]
             include_claudestine_assets = false
             custom_mappings = ["/b:/b:ro"]
             "#,
@@ -182,6 +191,7 @@ mod tests {
         assert_eq!(config.dockerfile_path.as_deref(), Some("Dockerfile"));
         assert_eq!(config.include_claudestine_assets, Some(false));
         assert_eq!(config.ignore_files, [".gitignore", "private"]);
+        assert_eq!(config.build_files, ["mise.toml", "mise.local.toml"]);
         let mapped: Vec<_> = config.custom_mappings.iter().map(|m| &m.mapped).collect();
         assert_eq!(mapped, ["/a", "/b"]);
     }

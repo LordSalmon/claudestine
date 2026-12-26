@@ -67,6 +67,9 @@ impl Workspace {
              ignore_files = []\n\
              include_claudestine_assets = false\n\
              \n\
+             # Files the Dockerfile copies in, changing one rebuilds the image:\n\
+             # build_files = [\"mise.toml\"]\n\
+             \n\
              # Extra host paths to mount into the container, like docker compose volumes:\n\
              # custom_mappings = [\n\
              #     \"~/.ssh:/root/.ssh:ro\",\n\
@@ -166,7 +169,8 @@ impl Workspace {
         let paths = [self.relative_dockerfile_path(), PathBuf::from(CONFIG_FILE)]
             .into_iter()
             .chain(local_config)
-            .chain(self.relative_ignore_files());
+            .chain(self.relative_ignore_files())
+            .chain(self.config.build_files.iter().map(PathBuf::from));
         let mut hasher = blake3::Hasher::new();
         // A new claudestine version may build or start the container differently.
         let version = env!("CARGO_PKG_VERSION");
