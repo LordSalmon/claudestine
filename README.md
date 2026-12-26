@@ -40,7 +40,7 @@ This creates a new folder `.claudestine` in which you can find `config.toml`, `D
 mount_path = "/usr/src/my-app"
 ```
 
-Claude keeps its memory and session history per path, so use a different one for each project to keep them apart. `claudestine init` sets it to `/usr/src/<folder name>` for new workspaces. Without it, the workspace is mounted at `/usr/src/claudestine`, and Claude starts in the `WORKDIR` of the `Dockerfile`. After changing it, Claude no longer finds the memory and sessions stored for the old path.
+Claude keeps its memory and session history per path, so use a different one for each project to keep them apart. `claudestine init` sets it to `/usr/src/<folder name>` for new workspaces. Without it, the workspace is mounted at `/usr/src/claudestine`. A `WORKDIR` in the `Dockerfile` only applies while building the image, Claude always starts in `mount_path`. After changing it, Claude no longer finds the memory and sessions stored for the old path.
 
 `config.toml` also lets you mount additional host paths into the container, similar to volumes in docker compose:
 
@@ -70,6 +70,16 @@ For personal settings, create `.claudestine/config.local.toml`. It is ignored by
 
 `isolates` is an file where you can specify the files and directories which Claude Code shouldn't be able to read. In most cases, you can just copy and paste your `.gitignore` file contents here but there may be exceptions.
 
+## Usage
+
+Run these in the root of the workspace:
+
+- `claudestine start` starts Claude. If the workspace container is already running, it opens another session in it.
+- `claudestine shell` opens a bash in the same container, e.g. to try out changes to the `Dockerfile`.
+- `claudestine stop` stops all running containers of this workspace, including all their sessions. Other checkouts of the same project keep running.
+
+The first session is the main process of the container: when it ends, the container and all other sessions in it end too.
+
 ## Updating from 0.6.0 to 1.0.0
 
 Stop all running claudestine containers, then run `claudestine update`. Existing workspaces keep working, but do the following once in each of them:
@@ -82,7 +92,7 @@ Stop all running claudestine containers, then run `claudestine update`. Existing
    mount_path = "/usr/src/my-app"
    ```
 
-   If your `Dockerfile` or other files refer to `/usr/src/claudestine`, adjust them too.
+   If your `Dockerfile` or other files refer to `/usr/src/claudestine`, adjust them too. A `WORKDIR` in the `Dockerfile` no longer affects where Claude starts, so you can remove it unless your build steps need it.
 
 3. Claude starts with an empty memory at the new path. To keep the old one, copy it on the host. The folder name is the mount path with every character except letters and digits replaced by `-`:
 

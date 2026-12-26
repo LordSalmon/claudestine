@@ -19,8 +19,9 @@ use crate::container::{
 };
 use crate::workspace::Workspace;
 
-/// The process started inside the container, both for `docker run` and `docker exec`.
+/// The processes started inside the container, both for `docker run` and `docker exec`.
 const CLAUDE_EXECUTABLE: &str = "claude";
+const SHELL_EXECUTABLE: &str = "bash";
 
 pub struct Flags {
     pub debug: bool,
@@ -81,28 +82,72 @@ impl<'a> Container<'a> {
     ///
     /// On success this never returns, since the current process is replaced by docker.
     pub fn start(&self) -> Result<()> {
-        if let Some(container_name) = self.running_container_name()? {
-            self.attach(&container_name)
+        self.open(CLAUDE_EXECUTABLE, self.flags.prompt.as_slice())
+    }
+
+    /// Like [`Self::start`], but opens a shell instead of claude.
+    pub fn shell(&self) -> Result<()> {
+        self.open(SHELL_EXECUTABLE, &[])
+    }
+
+    /// Stops all running containers of this checkout, including ones started with an
+    /// older configuration.
+    pub fn stop(&self) -> Result<()> {
+        let names = self.running_container_names()?;
+        if names.is_empty() {
+            info!("No running containers to stop.");
+            return Ok(());
+        }
+        info!(
+            "Stopping {}. This may take a few seconds...",
+            names.join(", ")
+        );
+        let mut command = Command::new("docker");
+        command.arg("stop").args(&names);
+        self.log_command(&command);
+        let output = command.output()?;
+        if !output.status.success() {
+            bail!(
+                "docker stop failed with {}:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        info!("Stopped {} container(s)", names.len());
+        Ok(())
+    }
+
+    fn open(&self, executable: &str, arguments: &[String]) -> Result<()> {
+        let names = self.running_container_names()?;
+        // Prefer the container with the current configuration.
+        let current = names.iter().find(|name| **name == self.container_name());
+        if let Some(container_name) = current.or(names.first()) {
+            self.attach(container_name, executable, arguments)
         } else {
             self.ensure_image()?;
-            self.run()
+            self.run(executable, arguments)
         }
     }
 
-    /// Runs `docker exec` to spawn another claude process inside a running container.
-    fn attach(&self, container_name: &str) -> Result<()> {
+    /// Runs `docker exec` to spawn another process inside a running container.
+    fn attach(&self, container_name: &str, executable: &str, arguments: &[String]) -> Result<()> {
         if container_name != self.container_name() {
             warn!(
                 "The running container {} was started with an outdated workspace configuration. \
-                 Stop it to pick up the changes.",
+                 Run `claudestine stop` and start again to pick up the changes.",
                 container_name
             );
         }
         info!("Attaching to running container {}...", container_name);
-        self.exec(self.attach_command(container_name))
+        self.exec(self.attach_command(container_name, executable, arguments))
     }
 
-    fn attach_command(&self, container_name: &str) -> Command {
+    fn attach_command(
+        &self,
+        container_name: &str,
+        executable: &str,
+        arguments: &[String],
+    ) -> Command {
         let mut command = Command::new("docker");
         command
             .arg("exec")
@@ -111,18 +156,18 @@ impl<'a> Container<'a> {
             .arg("--env")
             .arg("TERM=xterm-256color")
             .arg(container_name)
-            .arg(CLAUDE_EXECUTABLE);
-        self.push_claude_arguments(&mut command);
+            .arg(executable)
+            .args(arguments);
         command
     }
 
-    /// Runs `docker run` to start a new workspace container with claude as its main process.
-    fn run(&self) -> Result<()> {
+    /// Runs `docker run` to start a new workspace container with `executable` as its main process.
+    fn run(&self, executable: &str, arguments: &[String]) -> Result<()> {
         info!("Starting Claudestine...");
-        self.exec(self.run_command()?)
+        self.exec(self.run_command(executable, arguments)?)
     }
 
-    fn run_command(&self) -> Result<Command> {
+    fn run_command(&self, executable: &str, arguments: &[String]) -> Result<Command> {
         let mut mappings = volume_mappings_by_ignore_rule_sets(
             self.workspace.directory(),
             self.workspace.mount_path(),
@@ -155,16 +200,14 @@ impl<'a> Container<'a> {
             // Overrides the image's entrypoint: Dockerfiles from older claudestine versions
             // set it to claude, which would turn a `claude` command into a prompt.
             .arg("--entrypoint")
-            .arg(CLAUDE_EXECUTABLE);
-        // Without a configured mount path, the WORKDIR of the Dockerfile stays in charge.
-        if let Some(mount_path) = &self.workspace.config.mount_path {
-            command.arg("--workdir").arg(mount_path);
-        }
+            .arg(executable)
+            // Always start in the workspace, no matter which WORKDIR the Dockerfile sets.
+            .arg("--workdir")
+            .arg(self.workspace.mount_path());
         for mapping in mappings {
             command.arg("--volume").arg(mapping.serialize());
         }
-        command.arg(self.image_name());
-        self.push_claude_arguments(&mut command);
+        command.arg(self.image_name()).args(arguments);
         Ok(command)
     }
 
@@ -208,18 +251,11 @@ impl<'a> Container<'a> {
         Ok(status.success())
     }
 
-    /// Name of the running claudestine container of this checkout, regardless of the
-    /// cache key it was started with.
-    fn running_container_name(&self) -> Result<Option<String>> {
-        let prefix = self.container_name_prefix();
+    /// Names of all running claudestine containers of this checkout, regardless of the
+    /// configuration they were started with.
+    fn running_container_names(&self) -> Result<Vec<String>> {
         let output = Command::new("docker")
-            .args([
-                "ps",
-                "--filter",
-                format!("name=^{}", prefix).as_str(),
-                "--format",
-                "{{.Names}}",
-            ])
+            .args(["ps", "--format", "{{.Names}}"])
             .output()?;
         if !output.status.success() {
             bail!(
@@ -231,14 +267,9 @@ impl<'a> Container<'a> {
         Ok(String::from_utf8_lossy(&output.stdout)
             .lines()
             .map(str::trim)
-            .find(|name| name.starts_with(&prefix))
-            .map(str::to_owned))
-    }
-
-    fn push_claude_arguments(&self, command: &mut Command) {
-        if let Some(prompt) = &self.flags.prompt {
-            command.arg(prompt);
-        }
+            .filter(|name| self.owns_container(name))
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Replaces the current process with the given command. Only returns on failure.
@@ -275,6 +306,15 @@ impl<'a> Container<'a> {
             self.workspace.identifier(),
             self.workspace.path_hash()
         )
+    }
+
+    /// Whether the container was started from this checkout. Goes by the path only, so it
+    /// also recognizes containers from before the workspace identifier was changed.
+    fn owns_container(&self, name: &str) -> bool {
+        name.strip_prefix("claudestine-")
+            .and_then(|name| name.split_once("--"))
+            .and_then(|(checkout, _)| checkout.rsplit_once('-'))
+            .is_some_and(|(_, path_hash)| path_hash == self.workspace.path_hash())
     }
 
     fn container_name(&self) -> String {
@@ -352,10 +392,10 @@ mod tests {
         Workspace::new(directory.to_path_buf()).unwrap()
     }
 
-    fn container<'a>(workspace: &'a Workspace, prompt: Option<&str>) -> Container<'a> {
+    fn container(workspace: &Workspace) -> Container<'_> {
         let flags = Flags {
             debug: false,
-            prompt: prompt.map(str::to_owned),
+            prompt: None,
         };
         Container::new(workspace, Rc::new(flags))
     }
@@ -380,8 +420,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let workspace = workspace(root.path(), "");
 
-        let with_prompt = container(&workspace, Some("hi there"));
-        let run = args(&with_prompt.run_command().unwrap());
+        let with_prompt = container(&workspace);
+        let run = args(
+            &with_prompt
+                .run_command(CLAUDE_EXECUTABLE, &["hi there".to_string()])
+                .unwrap(),
+        );
         assert_eq!(values(&run, "--entrypoint"), ["claude"]);
         assert_eq!(values(&run, "--name"), [with_prompt.container_name()]);
         assert_eq!(
@@ -389,8 +433,8 @@ mod tests {
             [with_prompt.image_name(), "hi there".to_string()]
         );
 
-        let without_prompt = container(&workspace, None);
-        let run = args(&without_prompt.run_command().unwrap());
+        let without_prompt = container(&workspace);
+        let run = args(&without_prompt.run_command(CLAUDE_EXECUTABLE, &[]).unwrap());
         assert_eq!(run.last(), Some(&without_prompt.image_name()));
     }
 
@@ -398,7 +442,11 @@ mod tests {
     fn attach_runs_claude_in_the_given_container() {
         let root = tempfile::tempdir().unwrap();
         let workspace = workspace(root.path(), "");
-        let exec = args(&container(&workspace, Some("hi there")).attach_command("some-container"));
+        let exec = args(&container(&workspace).attach_command(
+            "some-container",
+            CLAUDE_EXECUTABLE,
+            &["hi there".to_string()],
+        ));
         assert_eq!(exec[0], "exec");
         assert_eq!(
             exec[exec.len() - 3..],
@@ -418,7 +466,11 @@ mod tests {
         )
         .unwrap();
 
-        let run = args(&container(&workspace, None).run_command().unwrap());
+        let run = args(
+            &container(&workspace)
+                .run_command(CLAUDE_EXECUTABLE, &[])
+                .unwrap(),
+        );
         let volumes = values(&run, "--volume");
         for expected in [
             ".:/usr/src/claudestine",
@@ -443,7 +495,11 @@ mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let workspace = workspace(root.path(), config);
-            let run = args(&container(&workspace, None).run_command().unwrap());
+            let run = args(
+                &container(&workspace)
+                    .run_command(CLAUDE_EXECUTABLE, &[])
+                    .unwrap(),
+            );
             assert_eq!(
                 values(&run, "--volume").contains(&hidden),
                 expect_hidden,
@@ -460,7 +516,11 @@ mod tests {
         let workspace = workspace(root.path(), config);
         fs::write(root.path().join(".claudestine/isolates"), ".env").unwrap();
 
-        let run = args(&container(&workspace, None).run_command().unwrap());
+        let run = args(
+            &container(&workspace)
+                .run_command(CLAUDE_EXECUTABLE, &[])
+                .unwrap(),
+        );
         assert_eq!(values(&run, "--workdir"), ["/work/app"]);
         let volumes = values(&run, "--volume");
         assert_eq!(
@@ -475,12 +535,48 @@ mod tests {
     }
 
     #[test]
-    fn default_mount_path_keeps_the_workdir_of_the_dockerfile() {
+    fn uses_the_default_mount_path_if_none_is_configured() {
         let root = tempfile::tempdir().unwrap();
         let workspace = workspace(root.path(), "");
-        let run = args(&container(&workspace, None).run_command().unwrap());
-        assert!(values(&run, "--workdir").is_empty());
+        let run = args(
+            &container(&workspace)
+                .run_command(CLAUDE_EXECUTABLE, &[])
+                .unwrap(),
+        );
+        assert_eq!(values(&run, "--workdir"), ["/usr/src/claudestine"]);
         assert!(values(&run, "--volume").contains(&".:/usr/src/claudestine".to_string()));
+    }
+
+    #[test]
+    fn shell_replaces_claude_in_new_and_running_containers() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = workspace(root.path(), "");
+        let container = container(&workspace);
+
+        let run = args(&container.run_command(SHELL_EXECUTABLE, &[]).unwrap());
+        assert_eq!(values(&run, "--entrypoint"), ["bash"]);
+        assert_eq!(run.last(), Some(&container.image_name()));
+
+        let exec = args(&container.attach_command("some-container", SHELL_EXECUTABLE, &[]));
+        assert_eq!(exec[exec.len() - 2..], ["some-container", "bash"]);
+    }
+
+    #[test]
+    fn owns_all_containers_of_the_checkout_but_no_others() {
+        let root = tempfile::tempdir().unwrap();
+        let a = workspace(&root.path().join("a"), "");
+        let b = workspace(&root.path().join("b"), "");
+        let (a, b) = (container(&a), container(&b));
+        let hash = a.workspace.path_hash();
+
+        assert!(a.owns_container(&a.container_name()));
+        assert!(a.owns_container(&format!("claudestine-my_app-{hash}--0123456789abcdef")));
+        assert!(a.owns_container(&format!("claudestine-renamed-{hash}--0123456789abcdef")));
+
+        assert!(!a.owns_container(&b.container_name()));
+        assert!(!a.owns_container(&format!("other-my_app-{hash}--0123456789abcdef")));
+        assert!(!a.owns_container("claudestine-my_app--0123456789abcdef"));
+        assert!(!a.owns_container("postgres"));
     }
 
     #[test]
@@ -490,7 +586,7 @@ mod tests {
             workspace(&root.path().join("a"), ""),
             workspace(&root.path().join("b"), ""),
         );
-        let (a, b) = (container(&a, None), container(&b, None));
+        let (a, b) = (container(&a), container(&b));
         assert_eq!(a.image_name(), b.image_name());
         assert_ne!(a.container_name_prefix(), b.container_name_prefix());
         assert!(is_claudestine_image(&a.image_name()));

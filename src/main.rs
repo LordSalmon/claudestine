@@ -35,6 +35,16 @@ enum Command {
         #[arg(long, default_value = None)]
         prompt: Option<String>,
     },
+    /// Open a shell in the workspace container, starting it if it isn't running
+    Shell {
+        #[arg(long, default_value_t = false)]
+        debug: bool,
+    },
+    /// Stop all running containers of this workspace
+    Stop {
+        #[arg(long, default_value_t = false)]
+        debug: bool,
+    },
     Init {
         #[arg(long, default_value_t = false)]
         force: bool,
@@ -75,6 +85,30 @@ fn main() {
                     if !debug {
                         error!("Try running it with --debug");
                     }
+                }
+            }
+            Err(e) => error!("{:#}", e),
+        },
+        Command::Shell { debug } => match load_workspace() {
+            Ok(workspace) => {
+                let flags = Flags {
+                    debug,
+                    prompt: None,
+                };
+                if let Err(e) = Container::new(&workspace, Rc::new(flags)).shell() {
+                    error!("Couldn't open a shell: {:#}", e);
+                }
+            }
+            Err(e) => error!("{:#}", e),
+        },
+        Command::Stop { debug } => match load_workspace() {
+            Ok(workspace) => {
+                let flags = Flags {
+                    debug,
+                    prompt: None,
+                };
+                if let Err(e) = Container::new(&workspace, Rc::new(flags)).stop() {
+                    error!("Couldn't stop the containers: {:#}", e);
                 }
             }
             Err(e) => error!("{:#}", e),
