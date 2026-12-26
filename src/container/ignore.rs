@@ -34,7 +34,7 @@ fn sanitize_ignore_file(content: String) -> Vec<String> {
     let lines = Vec::from_iter(
         content
             .split("\n")
-            .map(|l| l.split("#").nth(0).unwrap().trim())
+            .map(|l| strip_comment(l).trim())
             .filter(|l| l.len() > 0)
             .map(|l| l.to_string())
             .map(|l| {
@@ -54,6 +54,15 @@ fn sanitize_ignore_file(content: String) -> Vec<String> {
             .into_iter(),
     );
     return lines;
+}
+
+/// Cuts off a comment. `#` only starts one at the beginning of the line or after
+/// whitespace, elsewhere it is part of the name.
+fn strip_comment(line: &str) -> &str {
+    let comment = line
+        .char_indices()
+        .find(|&(i, c)| c == '#' && (i == 0 || line[..i].ends_with(char::is_whitespace)));
+    comment.map_or(line, |(i, _)| &line[..i])
 }
 
 fn parse_ignore_rule(root: &Path, line: &str) -> Vec<PathBuf> {
@@ -113,6 +122,18 @@ mod tests {
         assert_eq!(
             parse(&[], "# comment\n\n  \n.env # trailing\n"),
             [rule(false, &[".env"])]
+        );
+    }
+
+    #[test]
+    fn keeps_hashes_inside_names() {
+        assert_eq!(
+            parse(&[], "foo#bar.key\n.env#note\na#b # note\n"),
+            [
+                rule(false, &["foo#bar.key"]),
+                rule(false, &[".env#note"]),
+                rule(false, &["a#b"])
+            ]
         );
     }
 

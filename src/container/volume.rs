@@ -12,6 +12,13 @@ pub struct VolumeMapping {
 }
 
 impl VolumeMapping {
+    /// Whether this hides the destination instead of mounting something from the host.
+    fn hides(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_none_or(|source| *source == empty_file_mount())
+    }
+
     pub fn serialize(&self) -> String {
         if let Some(ref source) = self.source {
             let mode = if self.readonly { ":ro" } else { "" };
@@ -44,16 +51,24 @@ pub fn volume_mappings_by_ignore_rule_sets(
             .iter()
             .flat_map(|r| mapping_by_ignore_rule(root, r))
     }));
-    let real_destinations: std::collections::HashSet<PathBuf> = mappings
-        .iter()
-        .filter(|m| m.source.is_some() && m.source.as_deref() != Some(empty_file_mount().as_path()))
-        .map(|m| m.destination.clone())
-        .collect();
-    mappings.retain(|m| {
-        m.source.as_deref() != Some(empty_file_mount().as_path())
-            || !real_destinations.contains(&m.destination)
-    });
-    mappings
+    unique_destinations(mappings)
+}
+
+/// Keeps one mapping per destination, since docker refuses duplicate mount points. An
+/// exception (`!path`) wins over hiding the same path, otherwise the first mapping is kept.
+fn unique_destinations(mappings: Vec<VolumeMapping>) -> Vec<VolumeMapping> {
+    let mut unique: Vec<VolumeMapping> = Vec::new();
+    for mapping in mappings {
+        match unique
+            .iter_mut()
+            .find(|m| m.destination == mapping.destination)
+        {
+            Some(existing) if existing.hides() && !mapping.hides() => *existing = mapping,
+            Some(_) => {}
+            None => unique.push(mapping),
+        }
+    }
+    unique
 }
 
 fn mapping_by_ignore_rule(root: &Path, ignore_rule: &IgnoreRule) -> Vec<VolumeMapping> {
@@ -163,25 +178,56 @@ mod tests {
         mappings.iter().map(VolumeMapping::serialize).collect()
     }
 
-    #[test]
-    fn exceptions_win_over_ignored_files() {
+    /// The mounts below the workdir for a workspace with a `.env` file and a `secrets`
+    /// directory, given one list of rules per ignore file.
+    fn mounts(ignore_files: &[&[&str]]) -> Vec<String> {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join(".env"), "").unwrap();
-        let rules = [false, true].map(|exclude| IgnoreRule {
-            files: vec![PathBuf::from(".env")],
-            exclude,
-        });
-        let mappings = volume_mappings_by_ignore_rule_sets(
-            root.path(),
-            vec![IgnoreRuleSet {
-                rules: rules.into(),
-            }],
-        );
-        let env: Vec<_> = serialized(&mappings)
-            .into_iter()
-            .filter(|mapping| mapping.ends_with("/.env"))
+        std::fs::create_dir(root.path().join("secrets")).unwrap();
+        let rule_sets = ignore_files
+            .iter()
+            .map(|rules| IgnoreRuleSet {
+                rules: rules
+                    .iter()
+                    .map(|rule| IgnoreRule {
+                        files: vec![PathBuf::from(rule.trim_start_matches('!'))],
+                        exclude: rule.starts_with('!'),
+                    })
+                    .collect(),
+            })
             .collect();
-        assert_eq!(env, ["./.env:/usr/src/claudestine/.env"]);
+        serialized(&volume_mappings_by_ignore_rule_sets(root.path(), rule_sets))
+            .into_iter()
+            .filter(|mapping| mapping.contains("/usr/src/claudestine/"))
+            .collect()
+    }
+
+    #[test]
+    fn paths_in_several_ignore_files_are_mounted_once() {
+        assert_eq!(
+            mounts(&[&[".env", "secrets/"], &[".env", "./.env", "secrets"]]),
+            [
+                "/dev/null:/usr/src/claudestine/.env",
+                "/usr/src/claudestine/secrets/"
+            ]
+        );
+    }
+
+    #[test]
+    fn exceptions_win_over_hiding_in_any_order() {
+        for ignore_files in [
+            [&[".env", "secrets"], &["!.env", "!secrets"]],
+            [&["!.env", "!secrets"], &[".env", "secrets"]],
+        ] {
+            let ignore_files: Vec<&[&str]> = ignore_files.iter().map(|f| f.as_slice()).collect();
+            assert_eq!(
+                mounts(&ignore_files),
+                [
+                    "./.env:/usr/src/claudestine/.env",
+                    "./secrets:/usr/src/claudestine/secrets"
+                ]
+            );
+        }
     }
 
     #[test]
