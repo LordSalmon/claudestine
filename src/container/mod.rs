@@ -101,6 +101,10 @@ impl<'a> Container<'a> {
             );
         }
         info!("Attaching to running container {}...", container_name);
+        self.exec(self.attach_command(container_name))
+    }
+
+    fn attach_command(&self, container_name: &str) -> Command {
         let mut command = Command::new("docker");
         command
             .arg("exec")
@@ -111,19 +115,24 @@ impl<'a> Container<'a> {
             .arg(container_name)
             .arg(CLAUDE_EXECUTABLE);
         self.push_claude_arguments(&mut command);
-        self.exec(command)
+        command
     }
 
     /// Runs `docker run` to start a new workspace container with claude as its main process.
     fn run(&self) -> Result<()> {
         info!("Starting Claudestine...");
+        self.exec(self.run_command()?)
+    }
+
+    fn run_command(&self) -> Result<Command> {
         let environment_records: [Option<EnvRecord>; 0] = [];
 
         let mut mappings = volume_mappings_by_ignore_rule_sets(
+            self.workspace.directory(),
             self.workspace
                 .ignore_files()
                 .into_iter()
-                .map(parse_ignore_rule_set)
+                .map(|file| parse_ignore_rule_set(self.workspace.directory(), file))
                 .collect(),
         );
         if !self
@@ -158,7 +167,7 @@ impl<'a> Container<'a> {
         }
         command.arg(self.image_name());
         self.push_claude_arguments(&mut command);
-        self.exec(command)
+        Ok(command)
     }
 
     /// The `custom_mappings` from the config, with host paths resolved.
@@ -302,6 +311,8 @@ fn is_version(version: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, path::Path};
+
     use super::*;
 
     #[test]
@@ -325,5 +336,129 @@ mod tests {
         ] {
             assert!(!is_claudestine_image(image), "{image}");
         }
+    }
+
+    fn workspace(directory: &Path, extra_config: &str) -> Workspace {
+        fs::create_dir_all(directory).unwrap();
+        Workspace::init(directory.to_path_buf(), false).unwrap();
+        fs::write(
+            directory.join(".claudestine/config.toml"),
+            format!("workspace_identifier = \"my-app\"\nignore_files = []\n{extra_config}"),
+        )
+        .unwrap();
+        Workspace::new(directory.to_path_buf()).unwrap()
+    }
+
+    fn container<'a>(workspace: &'a Workspace, prompt: Option<&str>) -> Container<'a> {
+        let flags = Flags {
+            debug: false,
+            prompt: prompt.map(str::to_owned),
+        };
+        Container::new(workspace, Rc::new(flags))
+    }
+
+    fn args(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// All values passed for `flag`.
+    fn values(args: &[String], flag: &str) -> Vec<String> {
+        args.windows(2)
+            .filter(|pair| pair[0] == flag)
+            .map(|pair| pair[1].clone())
+            .collect()
+    }
+
+    #[test]
+    fn run_sets_the_entrypoint_and_passes_only_the_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = workspace(root.path(), "");
+
+        let with_prompt = container(&workspace, Some("hi there"));
+        let run = args(&with_prompt.run_command().unwrap());
+        assert_eq!(values(&run, "--entrypoint"), ["claude"]);
+        assert_eq!(values(&run, "--name"), [with_prompt.container_name()]);
+        assert_eq!(
+            run[run.len() - 2..],
+            [with_prompt.image_name(), "hi there".to_string()]
+        );
+
+        let without_prompt = container(&workspace, None);
+        let run = args(&without_prompt.run_command().unwrap());
+        assert_eq!(run.last(), Some(&without_prompt.image_name()));
+    }
+
+    #[test]
+    fn attach_runs_claude_in_the_given_container() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = workspace(root.path(), "");
+        let exec = args(&container(&workspace, Some("hi there")).attach_command("some-container"));
+        assert_eq!(exec[0], "exec");
+        assert_eq!(
+            exec[exec.len() - 3..],
+            ["some-container", "claude", "hi there"]
+        );
+    }
+
+    #[test]
+    fn run_hides_isolated_files_and_directories() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("secrets")).unwrap();
+        fs::write(root.path().join(".env"), "").unwrap();
+        let workspace = workspace(root.path(), "");
+        fs::write(
+            root.path().join(".claudestine/isolates"),
+            ".env\nsecrets\n!secrets/public\n",
+        )
+        .unwrap();
+
+        let run = args(&container(&workspace, None).run_command().unwrap());
+        let volumes = values(&run, "--volume");
+        for expected in [
+            ".:/usr/src/claudestine",
+            "/dev/null:/usr/src/claudestine/.env",
+            "/usr/src/claudestine/secrets",
+            "./secrets/public:/usr/src/claudestine/secrets/public",
+        ] {
+            assert!(
+                volumes.iter().any(|v| v == expected),
+                "{expected} missing in {volumes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn claudestine_assets_are_hidden_unless_included() {
+        let hidden = "/usr/src/claudestine/.claudestine".to_string();
+        for (config, expect_hidden) in [
+            ("", true),
+            ("include_claudestine_assets = false", true),
+            ("include_claudestine_assets = true", false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let workspace = workspace(root.path(), config);
+            let run = args(&container(&workspace, None).run_command().unwrap());
+            assert_eq!(
+                values(&run, "--volume").contains(&hidden),
+                expect_hidden,
+                "{config:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn checkouts_share_the_image_but_not_the_container() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b) = (
+            workspace(&root.path().join("a"), ""),
+            workspace(&root.path().join("b"), ""),
+        );
+        let (a, b) = (container(&a, None), container(&b, None));
+        assert_eq!(a.image_name(), b.image_name());
+        assert_ne!(a.container_name_prefix(), b.container_name_prefix());
+        assert!(is_claudestine_image(&a.image_name()));
     }
 }
