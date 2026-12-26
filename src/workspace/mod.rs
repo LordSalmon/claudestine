@@ -32,6 +32,9 @@ impl Workspace {
                 path.display()
             );
         }
+        let path = path
+            .canonicalize()
+            .with_context(|| format!("Couldn't resolve {}", path.display()))?;
         let config = config::Config::load(&path.join(CONFIG_FILE), &path.join(LOCAL_CONFIG_FILE))?;
         let mut workspace = Self {
             directory: path,
@@ -111,6 +114,13 @@ impl Workspace {
     /// Computed once when the workspace is opened.
     pub fn cache_key(&self) -> &str {
         &self.cache_key
+    }
+
+    /// Short hash of the absolute workspace path. Tells apart several checkouts sharing
+    /// one identifier. Not part of the cache key, so that they can share an image.
+    pub fn path_hash(&self) -> String {
+        let path = self.directory.as_os_str().as_encoded_bytes();
+        blake3::hash(path).to_hex()[..8].to_string()
     }
 
     /// Absolute path of the Dockerfile to build.

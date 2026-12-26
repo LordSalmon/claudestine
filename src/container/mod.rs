@@ -196,7 +196,7 @@ impl<'a> Container<'a> {
         Ok(status.success())
     }
 
-    /// Name of the running claudestine container of this workspace, regardless of the
+    /// Name of the running claudestine container of this checkout, regardless of the
     /// cache key it was started with.
     fn running_container_name(&self) -> Result<Option<String>> {
         let prefix = self.container_name_prefix();
@@ -256,8 +256,13 @@ impl<'a> Container<'a> {
         )
     }
 
+    /// Identifies this checkout, so another one with the same identifier is never attached to.
     fn container_name_prefix(&self) -> String {
-        format!("claudestine-{}--", self.workspace.identifier())
+        format!(
+            "claudestine-{}-{}--",
+            self.workspace.identifier(),
+            self.workspace.path_hash()
+        )
     }
 
     fn container_name(&self) -> String {
