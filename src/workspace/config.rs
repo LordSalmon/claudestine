@@ -4,11 +4,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use log::debug;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// A host path bind-mounted into the container, as configured in `custom_mappings`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(try_from = "RawCustomMapping")]
 pub struct CustomMapping {
     /// Path on the host. `~` expands to the home directory, relative paths are
@@ -97,7 +96,7 @@ fn parse_short_mapping(spec: &str) -> Result<CustomMapping, String> {
     })
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub workspace_identifier: String,
@@ -131,8 +130,9 @@ struct LocalConfig {
 }
 
 impl Config {
-    pub fn pretty_print(&self) {
-        debug!("{:#?}", self);
+    /// The config as TOML, in a form that can be used as a config file again.
+    pub fn to_toml(&self) -> Result<String> {
+        toml::to_string_pretty(self).context("Couldn't format the config")
     }
 
     /// Parses the config at `path` and applies the one at `local_path` on top, if it exists.
@@ -287,5 +287,21 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("ignore_file"), "{error}");
+    }
+
+    #[test]
+    fn formats_a_config_that_can_be_parsed_again() {
+        let config: Config = toml::from_str(
+            r#"
+            workspace_identifier = "my \"app\""
+            ignore_files = [".gitignore"]
+            mount_path = "/usr/src/app"
+            custom_mappings = ["~/a:/b:ro", { host = "/c:d", mapped = "/e" }]
+            "#,
+        )
+        .unwrap();
+        let formatted = config.to_toml().unwrap();
+        let parsed: Config = toml::from_str(&formatted).unwrap();
+        assert_eq!(format!("{parsed:?}"), format!("{config:?}"));
     }
 }

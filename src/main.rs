@@ -67,6 +67,7 @@ enum Command {
 }
 #[derive(Subcommand)]
 enum ConfigCommand {
+    /// Print the config with the local overrides applied
     Show {},
 }
 
@@ -85,7 +86,7 @@ fn run(command: Command) -> Result<()> {
     match command {
         Command::Config { command } => match command {
             ConfigCommand::Show {} => {
-                load_workspace()?.config.pretty_print();
+                print!("{}", load_workspace()?.config.to_toml()?);
                 Ok(())
             }
         },

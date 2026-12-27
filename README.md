@@ -61,7 +61,7 @@ build_files = ["mise.toml", "mise.lock"]
 
 Paths are relative to the workspace root, and the files must exist. Use `claudestine build` to force a rebuild, e.g. to get newer tool versions.
 
-For personal settings, create `.claudestine/config.local.toml`. It is ignored by git (via `.claudestine/.gitignore`, run `claudestine init` again to add it to an existing workspace) and takes the same keys as `config.toml`, all of them optional. Single values replace the ones from `config.toml`, while `ignore_files`, `build_files` and `custom_mappings` are added to them. A local mapping replaces a shared one with the same container path.
+For personal settings, create `.claudestine/config.local.toml`. It is ignored by git (via `.claudestine/.gitignore`, run `claudestine init` again to add it to an existing workspace) and takes the same keys as `config.toml`, all of them optional. Single values replace the ones from `config.toml`, while `ignore_files`, `build_files` and `custom_mappings` are added to them. A local mapping replaces a shared one with the same container path. `claudestine config show` prints the resulting config.
 
 `Dockerfile` is the setup for the environment Claude Code will run in. In there you should:
 
