@@ -1,3 +1,4 @@
+mod check;
 mod ignore;
 mod volume;
 
@@ -10,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use log::{debug, info, warn};
 
 use crate::container::{
-    ignore::parse_ignore_rule_set,
+    ignore::{IgnoreRuleSet, parse_ignore_rule_set},
     volume::{
         VolumeMapping, apply_custom_mappings, claudestine_config_mapping, custom_mapping,
         volume_mappings_by_ignore_rule_sets,
@@ -150,15 +151,31 @@ impl<'a> Container<'a> {
         self.exec(self.run_command(executable, arguments)?)
     }
 
-    fn run_command(&self, executable: &str, arguments: &[String]) -> Result<Command> {
+    /// Describes what a new container could and couldn't see. Doesn't need docker.
+    pub fn check(&self) -> Result<String> {
+        let rule_sets = self.ignore_rule_sets();
+        Ok(check::report(
+            self.workspace.directory(),
+            self.workspace.mount_path(),
+            &rule_sets,
+            &self.volume_mappings(&rule_sets)?,
+        ))
+    }
+
+    fn ignore_rule_sets(&self) -> Vec<IgnoreRuleSet> {
+        self.workspace
+            .ignore_files()
+            .into_iter()
+            .map(|file| parse_ignore_rule_set(self.workspace.directory(), file))
+            .collect()
+    }
+
+    /// Everything that is mounted into a new container.
+    fn volume_mappings(&self, rule_sets: &[IgnoreRuleSet]) -> Result<Vec<VolumeMapping>> {
         let mut mappings = volume_mappings_by_ignore_rule_sets(
             self.workspace.directory(),
             self.workspace.mount_path(),
-            self.workspace
-                .ignore_files()
-                .into_iter()
-                .map(|file| parse_ignore_rule_set(self.workspace.directory(), file))
-                .collect(),
+            rule_sets,
         );
         if !self
             .workspace
@@ -169,6 +186,11 @@ impl<'a> Container<'a> {
             mappings.push(claudestine_config_mapping(self.workspace.mount_path()));
         }
         apply_custom_mappings(&mut mappings, self.custom_mappings()?);
+        Ok(mappings)
+    }
+
+    fn run_command(&self, executable: &str, arguments: &[String]) -> Result<Command> {
+        let mappings = self.volume_mappings(&self.ignore_rule_sets())?;
 
         let mut command = Command::new("docker");
         command
@@ -460,6 +482,41 @@ mod tests {
                 "{expected} missing in {volumes:?}"
             );
         }
+    }
+
+    #[test]
+    fn check_reports_what_is_visible_and_what_is_not() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("secrets/public")).unwrap();
+        fs::create_dir(root.join("shared")).unwrap();
+        fs::write(root.join(".env"), "").unwrap();
+        fs::write(root.join("visible.txt"), "").unwrap();
+        let config = "mount_path = \"/work\"\ncustom_mappings = [\"shared:/shared:ro\"]";
+        let workspace = workspace(&root, config);
+        fs::write(
+            root.join(".claudestine/isolates"),
+            ".env\nsecrets\n!secrets/public\n*.pem\n/gone\n",
+        )
+        .unwrap();
+
+        let report = container(&workspace).check().unwrap();
+        let root = root.display();
+        for expected in [
+            format!("{root} -> /work\n"),
+            "\nHidden:\n  .claudestine/\n  .env\n  secrets/\n".to_string(),
+            "\nExceptions, visible:\n  secrets/public/\n".to_string(),
+            format!("  {root}/shared -> /shared (read-only)\n"),
+            "\nRules that match nothing:\n  *.pem (in .claudestine/isolates)\n  \
+             gone (in .claudestine/isolates)\n"
+                .to_string(),
+        ] {
+            assert!(
+                report.contains(&expected),
+                "{expected:?} missing in\n{report}"
+            );
+        }
+        assert!(!report.contains("visible.txt"));
     }
 
     #[test]

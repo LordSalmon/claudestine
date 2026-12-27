@@ -33,6 +33,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect the configuration
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
@@ -40,6 +41,7 @@ enum Command {
     /// Start claude in the workspace container, or attach to it if it's already running
     #[command(visible_alias = "attach", alias = "run")]
     Start {
+        /// Start the session with this prompt
         #[arg(long, default_value = None)]
         prompt: Option<String>,
     },
@@ -47,13 +49,21 @@ enum Command {
     Shell {},
     /// Stop all running containers of this workspace
     Stop {},
+    /// Show which files are hidden from claude and what else it can see
+    Check {},
+    /// Set up claudestine in the current directory, keeping existing files
     Init {
+        /// Recreate all files except config.local.toml
         #[arg(long, default_value_t = false)]
         force: bool,
     },
+    /// Copy the claude credentials from the keychain (only needed on macOS)
     Setup {},
+    /// Rebuild the image from scratch, e.g. to get newer tool versions
     Build {},
+    /// Remove all claudestine images that aren't in use
     Cleanup {},
+    /// Update claudestine to the latest release
     Update {},
 }
 #[derive(Subcommand)]
@@ -98,6 +108,11 @@ fn run(cli: Cli) -> Result<()> {
             Container::new(&workspace)
                 .stop()
                 .context("Couldn't stop the containers")
+        }
+        Command::Check {} => {
+            let workspace = load_workspace()?;
+            print!("{}", Container::new(&workspace).check()?);
+            Ok(())
         }
         Command::Init { force } => {
             init(force).context("Couldn't initialize claudestine for that project")

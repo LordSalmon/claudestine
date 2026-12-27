@@ -2,7 +2,7 @@
 
 Claudestine runs Claude Code in a Docker container that hides sensitive host files, so Claude can only see what the project allows.
 
-- Files matching `.claudestine/isolates` (gitignore syntax) are hidden on purpose. If they look missing or empty, don't try to recover them.
+- Files matching `.claudestine/isolates` (one path or wildcard per line, relative to the workspace root) are hidden on purpose. If they look missing or empty, don't try to recover them.
 - `.claudestine/Dockerfile` defines this environment's tools. If a tool is missing, ask the user to add it there.
 - `build_files` in `config.toml` lists files the Dockerfile copies in. Changing one rebuilds the image on the next start.
 - `.claudestine/config.toml` holds the settings. The optional, gitignored `config.local.toml` next to it overrides and extends them per user.

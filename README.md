@@ -70,12 +70,20 @@ For personal settings, create `.claudestine/config.local.toml`. It is ignored by
 
 `isolates` is an file where you can specify the files and directories which Claude Code shouldn't be able to read. In most cases, you can just copy and paste your `.gitignore` file contents here but there may be exceptions.
 
+The syntax is similar to `.gitignore`, but not the same:
+
+- Paths are always relative to the workspace root. `.env` only hides the one in the root, use `**/.env` to hide it in subfolders too.
+- Wildcards are expanded when the container starts. With `*.env`, a `new.env` created later is visible to Claude until the next `claudestine stop` and `start`.
+
+Run `claudestine check` to see what is actually hidden.
+
 ## Usage
 
 Run these in the root of the workspace:
 
 - `claudestine start` starts Claude. If the workspace container is already running, it opens another session in it.
 - `claudestine shell` opens a bash in the same container, e.g. to try out changes to the `Dockerfile`.
+- `claudestine check` lists which files are hidden from Claude, what else it can see, and which rules match nothing. It doesn't need a running container.
 - `claudestine stop` stops all running containers of this workspace, including all their sessions. Other checkouts of the same project keep running.
 
 The first session is the main process of the container: when it ends, the container and all other sessions in it end too.

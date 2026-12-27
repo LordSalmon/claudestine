@@ -6,14 +6,14 @@ use std::{
 use crate::container::ignore::{IgnoreRule, IgnoreRuleSet};
 
 pub struct VolumeMapping {
-    source: Option<PathBuf>,
-    destination: PathBuf,
-    readonly: bool,
+    pub source: Option<PathBuf>,
+    pub destination: PathBuf,
+    pub readonly: bool,
 }
 
 impl VolumeMapping {
     /// Whether this hides the destination instead of mounting something from the host.
-    fn hides(&self) -> bool {
+    pub fn hides(&self) -> bool {
         self.source
             .as_ref()
             .is_none_or(|source| *source == empty_file_mount())
@@ -37,7 +37,7 @@ impl VolumeMapping {
 pub fn volume_mappings_by_ignore_rule_sets(
     root: &Path,
     mount_path: &Path,
-    ignore_rule_sets: Vec<IgnoreRuleSet>,
+    ignore_rule_sets: &[IgnoreRuleSet],
 ) -> Vec<VolumeMapping> {
     let mut mappings = Vec::new();
     if let Some(claude_config) = claude_config_dir_mapping() {
@@ -190,12 +190,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join(".env"), "").unwrap();
         std::fs::create_dir(root.path().join("secrets")).unwrap();
-        let rule_sets = ignore_files
+        let rule_sets: Vec<_> = ignore_files
             .iter()
             .map(|rules| IgnoreRuleSet {
+                file: PathBuf::from("isolates"),
                 rules: rules
                     .iter()
                     .map(|rule| IgnoreRule {
+                        pattern: rule.to_string(),
                         files: vec![PathBuf::from(rule.trim_start_matches('!'))],
                         exclude: rule.starts_with('!'),
                     })
@@ -205,7 +207,7 @@ mod tests {
         serialized(&volume_mappings_by_ignore_rule_sets(
             root.path(),
             Path::new("/usr/src/app"),
-            rule_sets,
+            &rule_sets,
         ))
         .into_iter()
         .filter(|mapping| mapping.contains("/usr/src/app/"))

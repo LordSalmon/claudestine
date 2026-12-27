@@ -7,22 +7,28 @@ use glob::{Pattern, glob};
 use log::debug;
 
 pub struct IgnoreRule {
+    /// The rule as written, without comments and leading slash.
+    pub pattern: String,
     pub files: Vec<PathBuf>,
     pub exclude: bool,
 }
 
 pub struct IgnoreRuleSet {
+    /// The ignore file the rules come from.
+    pub file: PathBuf,
     pub rules: Vec<IgnoreRule>,
 }
 
 /// Parses an ignore file. Its rules are relative to `root`, and so are the resulting paths.
 pub fn parse_ignore_rule_set(root: &Path, ignore_file_path: PathBuf) -> IgnoreRuleSet {
     debug!("Capturing ignore rules from {}", ignore_file_path.display());
-    let content = fs::read_to_string(ignore_file_path).unwrap();
+    let content = fs::read_to_string(&ignore_file_path).unwrap();
     return IgnoreRuleSet {
+        file: ignore_file_path,
         rules: sanitize_ignore_file(content)
             .iter()
             .map(|l| IgnoreRule {
+                pattern: l.clone(),
                 files: parse_ignore_rule(root, l),
                 exclude: l.starts_with("!"),
             })
