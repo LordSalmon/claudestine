@@ -4,7 +4,7 @@ use std::{
 };
 
 use glob::{Pattern, glob};
-use log::info;
+use log::debug;
 
 pub struct IgnoreRule {
     pub files: Vec<PathBuf>,
@@ -17,7 +17,7 @@ pub struct IgnoreRuleSet {
 
 /// Parses an ignore file. Its rules are relative to `root`, and so are the resulting paths.
 pub fn parse_ignore_rule_set(root: &Path, ignore_file_path: PathBuf) -> IgnoreRuleSet {
-    info!("Capturing ignore rules from {}", ignore_file_path.display());
+    debug!("Capturing ignore rules from {}", ignore_file_path.display());
     let content = fs::read_to_string(ignore_file_path).unwrap();
     return IgnoreRuleSet {
         rules: sanitize_ignore_file(content)

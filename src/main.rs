@@ -1,27 +1,32 @@
 use std::{
     env::current_dir,
     process::{self, ExitCode},
-    rc::Rc,
 };
 
 use anyhow::{Context, Result, ensure};
 use log::{error, info};
 mod container;
 mod credentials;
+mod logger;
 mod setup;
 mod update;
+mod welcome;
 mod workspace;
 
 use clap::{Parser, Subcommand};
 
 use crate::{
-    container::{Container, Flags, is_claudestine_image},
+    container::{Container, is_claudestine_image},
+    welcome::welcome_message,
     workspace::Workspace,
 };
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
 struct Cli {
+    /// Show debug messages, the docker commands being run and other details
+    #[arg(long, global = true)]
+    debug: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -35,35 +40,21 @@ enum Command {
     /// Start claude in the workspace container, or attach to it if it's already running
     #[command(visible_alias = "attach", alias = "run")]
     Start {
-        #[arg(long, default_value_t = false)]
-        debug: bool,
         #[arg(long, default_value = None)]
         prompt: Option<String>,
     },
     /// Open a shell in the workspace container, starting it if it isn't running
-    Shell {
-        #[arg(long, default_value_t = false)]
-        debug: bool,
-    },
+    Shell {},
     /// Stop all running containers of this workspace
-    Stop {
-        #[arg(long, default_value_t = false)]
-        debug: bool,
-    },
+    Stop {},
     Init {
         #[arg(long, default_value_t = false)]
         force: bool,
     },
     Setup {},
-    Build {
-        #[arg(long, default_value_t = false)]
-        debug: bool,
-    },
+    Build {},
     Cleanup {},
-    Update {
-        #[arg(long, default_value_t = false)]
-        debug: bool,
-    },
+    Update {},
 }
 #[derive(Subcommand)]
 enum ConfigCommand {
@@ -72,8 +63,9 @@ enum ConfigCommand {
 }
 
 fn main() -> ExitCode {
-    simple_logger::init_utc().unwrap();
-    match run(Cli::parse().command) {
+    let cli = Cli::parse();
+    logger::init(cli.debug);
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             error!("{:#}", e);
@@ -82,45 +74,47 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: Command) -> Result<()> {
-    match command {
+fn run(cli: Cli) -> Result<()> {
+    match cli.command {
         Command::Config { command } => match command {
             ConfigCommand::Show {} => {
                 print!("{}", load_workspace()?.config.to_toml()?);
                 Ok(())
             }
         },
-        Command::Start { debug, prompt } => {
+        Command::Start { prompt } => {
             let workspace = load_workspace()?;
-            info!("Welcome to claudestine!");
-            Container::new(&workspace, Rc::new(Flags { debug, prompt })).start()
+            info!("{}", welcome_message(&workspace));
+            Container::new(&workspace).start(prompt)
         }
-        Command::Shell { debug } => {
+        Command::Shell {} => {
             let workspace = load_workspace()?;
-            container(&workspace, debug)
+            Container::new(&workspace)
                 .shell()
                 .context("Couldn't open a shell")
         }
-        Command::Stop { debug } => {
+        Command::Stop {} => {
             let workspace = load_workspace()?;
-            container(&workspace, debug)
+            Container::new(&workspace)
                 .stop()
                 .context("Couldn't stop the containers")
         }
-        Command::Init { force } => init(force).context("Couldn't initialize Claudestine"),
-        Command::Build { debug } => {
+        Command::Init { force } => {
+            init(force).context("Couldn't initialize claudestine for that project")
+        }
+        Command::Build {} => {
             let workspace = load_workspace()?;
-            container(&workspace, debug)
+            Container::new(&workspace)
                 .build(true)
                 .context("Couldn't build the container")
         }
         Command::Setup {} => {
-            info!("Setting up Claudestine...");
-            setup::setup().context("Couldn't setup Claudestine")?;
+            info!("Setting up claudestine...");
+            setup::setup().context("Couldn't setup claudestine")?;
             info!("Claudestine is set up!");
             Ok(())
         }
-        Command::Update { debug } => update::update(debug),
+        Command::Update {} => update::update(cli.debug),
         Command::Cleanup {} => cleanup().context("Couldn't clean up"),
     }
 }
@@ -129,17 +123,9 @@ fn load_workspace() -> Result<Workspace> {
     Workspace::new(current_dir()?).context("Couldn't load the workspace")
 }
 
-fn container(workspace: &Workspace, debug: bool) -> Container<'_> {
-    let flags = Flags {
-        debug,
-        prompt: None,
-    };
-    Container::new(workspace, Rc::new(flags))
-}
-
 fn init(force: bool) -> Result<()> {
     Workspace::init(current_dir()?, force)?;
-    info!("Claudestine successfully initialized.");
+    info!("claudestine successfully initialized.");
     Ok(())
 }
 

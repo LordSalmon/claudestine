@@ -4,11 +4,10 @@ mod volume;
 use std::{
     os::unix::process::CommandExt,
     process::{Command, Stdio},
-    rc::Rc,
 };
 
 use anyhow::{Context, Result, bail};
-use log::{info, warn};
+use log::{debug, info, warn};
 
 use crate::container::{
     ignore::parse_ignore_rule_set,
@@ -23,19 +22,13 @@ use crate::workspace::Workspace;
 const CLAUDE_EXECUTABLE: &str = "claude";
 const SHELL_EXECUTABLE: &str = "bash";
 
-pub struct Flags {
-    pub debug: bool,
-    pub prompt: Option<String>,
-}
-
 pub struct Container<'a> {
     workspace: &'a Workspace,
-    flags: Rc<Flags>,
 }
 
 impl<'a> Container<'a> {
-    pub fn new(workspace: &'a Workspace, flags: Rc<Flags>) -> Self {
-        Self { workspace, flags }
+    pub fn new(workspace: &'a Workspace) -> Self {
+        Self { workspace }
     }
 
     /// Builds the workspace image unconditionally.
@@ -71,8 +64,8 @@ impl<'a> Container<'a> {
     /// needed) and starts a fresh container.
     ///
     /// On success this never returns, since the current process is replaced by docker.
-    pub fn start(&self) -> Result<()> {
-        self.open(CLAUDE_EXECUTABLE, self.flags.prompt.as_slice())
+    pub fn start(&self, prompt: Option<String>) -> Result<()> {
+        self.open(CLAUDE_EXECUTABLE, prompt.as_slice())
     }
 
     /// Like [`Self::start`], but opens a shell instead of claude.
@@ -153,7 +146,7 @@ impl<'a> Container<'a> {
 
     /// Runs `docker run` to start a new workspace container with `executable` as its main process.
     fn run(&self, executable: &str, arguments: &[String]) -> Result<()> {
-        info!("Starting Claudestine...");
+        info!("Starting...");
         self.exec(self.run_command(executable, arguments)?)
     }
 
@@ -225,7 +218,7 @@ impl<'a> Container<'a> {
     /// Builds the image only if no image for the current cache key exists yet.
     fn ensure_image(&self) -> Result<()> {
         if self.image_exists()? {
-            info!("Using existing image {}", self.image_name());
+            debug!("Using existing image {}", self.image_name());
             Ok(())
         } else {
             self.build(false)
@@ -270,14 +263,12 @@ impl<'a> Container<'a> {
     }
 
     fn log_command(&self, command: &Command) {
-        if self.flags.debug {
-            let command_line = std::iter::once(command.get_program())
-                .chain(command.get_args())
-                .map(|s| s.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join(" ");
-            info!("Running: {}", command_line);
-        }
+        let command_line = std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(|s| s.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        debug!("Running: {}", command_line);
     }
 
     fn image_name(&self) -> String {
@@ -383,11 +374,7 @@ mod tests {
     }
 
     fn container(workspace: &Workspace) -> Container<'_> {
-        let flags = Flags {
-            debug: false,
-            prompt: None,
-        };
-        Container::new(workspace, Rc::new(flags))
+        Container::new(workspace)
     }
 
     fn args(command: &Command) -> Vec<String> {
