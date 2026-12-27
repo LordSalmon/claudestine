@@ -82,7 +82,9 @@ The first session is the main process of the container: when it ends, the contai
 
 ## Updating from 0.6.0 to 1.0.0
 
-Stop all running claudestine containers, then run `claudestine update`. Existing workspaces keep working, but do the following once in each of them:
+Stop all running claudestine containers, then run `claudestine update`. Check with `claudestine --version` that you are on 1.0.0, since the updater of 0.6.0 can report success even if the download failed. If you aren't, run the command from [Installation](#installation) instead.
+
+Existing workspaces keep working, but do the following once in each of them:
 
 1. Run `claudestine init`. It only adds missing files (e.g. `.claudestine/.gitignore`) and keeps your existing ones. Don't use `--force`, it would reset them.
 

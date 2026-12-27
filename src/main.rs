@@ -1,6 +1,6 @@
 use std::{
     env::current_dir,
-    process::{self, ExitCode, Stdio},
+    process::{self, ExitCode},
     rc::Rc,
 };
 
@@ -9,6 +9,7 @@ use log::{error, info};
 mod container;
 mod credentials;
 mod setup;
+mod update;
 mod workspace;
 
 use clap::{Parser, Subcommand};
@@ -118,7 +119,7 @@ fn run(command: Command) -> Result<()> {
             info!("Claudestine is set up!");
             Ok(())
         }
-        Command::Update { debug } => update(debug),
+        Command::Update { debug } => update::update(debug),
         Command::Cleanup {} => cleanup().context("Couldn't clean up"),
     }
 }
@@ -138,28 +139,6 @@ fn container(workspace: &Workspace, debug: bool) -> Container<'_> {
 fn init(force: bool) -> Result<()> {
     Workspace::init(current_dir()?, force)?;
     info!("Claudestine successfully initialized.");
-    Ok(())
-}
-
-fn update(debug: bool) -> Result<()> {
-    info!("Updating Claudestine...");
-    let install_script =
-        "https://raw.githubusercontent.com/LordSalmon/claudestine/main/scripts/install.sh";
-    let output = || {
-        if debug {
-            Stdio::inherit()
-        } else {
-            Stdio::null()
-        }
-    };
-    let status = process::Command::new("sh")
-        .args(["-c", &format!("curl -fsSL '{}' | sh", install_script)])
-        .stdout(output())
-        .stderr(output())
-        .status()
-        .context("Couldn't run the update script")?;
-    ensure!(status.success(), "Update failed");
-    info!("Claudestine is now updated!");
     Ok(())
 }
 
